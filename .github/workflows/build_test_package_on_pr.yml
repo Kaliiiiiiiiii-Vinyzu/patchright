@@ -10,7 +10,6 @@ concurrency: # Make sure only one approval check runs at a time for the same PR,
   group: approval-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Read-only by default; jobs that need more ask for it themselves.
 permissions:
   contents: read
 
@@ -32,7 +31,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          persist-credentials: false # don't leave the token in .git/config for later steps
+          persist-credentials: false
 
       - name: Configure Fast APT Mirror
         uses: vegardit/fast-apt-mirror.sh@806c59276adfff2df420124ad5e4587f018c358a # 1.4.5
@@ -59,7 +58,6 @@ jobs:
           exit 1
 
       - name: Install Playwright Driver
-        # Passed through env so the value reaches the script as data, never as script text.
         env:
           PLAYWRIGHT_VERSION: ${{ steps.version_check.outputs.playwright_version }}
         run: |

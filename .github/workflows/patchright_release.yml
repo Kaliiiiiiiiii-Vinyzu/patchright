@@ -1,11 +1,5 @@
 name: Patchright Release Build and Publish
 
-# Job flow: check-release-version -> run-patchright-tests -> check-patch-impact
-#   -> patchright-workflow: build and pack the npm packages (read-only token)
-#   -> publish-npm: verify the checksums and publish (the only job with id-token: write)
-#   -> create-github-release: create the GitHub release (contents: write).
-# Build and publish are separate jobs so the publish credential is never present while
-# install scripts and the Playwright build run; only the tarballs and their checksums are passed on.
 
 on:
   # enabling manual trigger
@@ -21,7 +15,6 @@ on:
   schedule:
     - cron: '0 * * * *'
 
-# Read-only by default; jobs that need more ask for it themselves.
 permissions:
   contents: read
 
@@ -35,22 +28,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: read # look up an existing failure issue for scheduled runs
+      issues: read
     outputs:
       proceed: ${{ steps.version_check.outputs.proceed == 'true' && (github.event_name != 'schedule' || steps.existing_failure_issue.outputs.skip_due_to_existing_issue != 'true') }}
       playwright_version: ${{ steps.version_check.outputs.playwright_version }}
       previous_playwright_version: ${{ steps.version_check.outputs.previous_playwright_version }}
     steps:
-      # Actions are pinned to a full commit SHA, which can't be moved like a tag; the comment
-      # names the release it points to, and Dependabot (.github/dependabot.yml) keeps both up to date.
       - name: Checkout Repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          persist-credentials: false # don't leave the token in .git/config for later steps
+          persist-credentials: false
 
       - name: Check Release Version
         id: version_check
-        # Passed through env so the values reach the script as data, never as script text.
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_PATCHRIGHT_RELEASE: ${{ github.event.inputs.patchright_release }}
@@ -386,7 +376,6 @@ jobs:
     needs: [check-release-version, check-patch-impact, run-patchright-tests]
     if: needs.check-release-version.outputs.proceed == 'true' && needs.run-patchright-tests.result == 'success' && needs.run-patchright-tests.outputs.test_outcome == 'success'
     runs-on: ubuntu-latest
-    # Read-only: this job runs third-party code (npm ci, the Playwright build), so it gets no publish rights.
     permissions:
       contents: read
     outputs:
@@ -404,7 +393,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
-          package-manager-cache: false # build release packages from a clean install, not a shared cache
+          package-manager-cache: false
 
       - name: Install NPM Dependencies
         run: npm ci
@@ -414,7 +403,6 @@ jobs:
           PLAYWRIGHT_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
         run: |
           git clone https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
-          # Log the exact upstream commit the tag pointed to, so the build can be traced later.
           echo "microsoft/playwright $PLAYWRIGHT_VERSION is commit $(git -C playwright rev-parse HEAD)"
           cd playwright
           npm ci
@@ -442,7 +430,6 @@ jobs:
           cd playwright
           npx tsx ../patchright-nodejs/patchright_rebranding.ts
 
-      # Pack the packages and record their SHA-256 checksums as a job output for publish-npm.
       - name: Pack Patchright Packages
         id: pack
         run: |
@@ -463,14 +450,12 @@ jobs:
           name: patchright-npm-packages
           path: dist/*.tgz
           if-no-files-found: error
-          retention-days: 7 # only needed until publish-npm has run
+          retention-days: 7
 
   publish-npm:
     name: "Patchright Release: Publish Patchright Packages"
     needs: [patchright-workflow]
     runs-on: ubuntu-latest
-    # The only job that can get a publish token. It checks out no code and builds nothing:
-    # it only verifies and publishes the tarballs.
     permissions:
       id-token: write # npm trusted publishing + provenance
     steps:
@@ -480,13 +465,12 @@ jobs:
           name: patchright-npm-packages
           path: dist
 
-      # Publish exactly what the build job packed: no changed, missing or extra files.
       - name: Verify Package Checksums
         env:
           SHA256_MANIFEST: ${{ needs.patchright-workflow.outputs.sha256 }}
         run: |
           printf '%s\n' "$SHA256_MANIFEST" | sha256sum --check --strict
-          # Refuse to publish files that were not in the build job's manifest.
+          # No files besides the ones in the manifest.
           test "$(find dist -type f | wc -l)" -eq "$(printf '%s\n' "$SHA256_MANIFEST" | wc -l)"
 
       - name: Setup Node v24
@@ -523,12 +507,11 @@ jobs:
   create-github-release:
     name: "Patchright Release: Create GitHub Release"
     needs: [check-release-version, publish-npm]
-    # Skip when a patchright-only re-release targets an unchanged Playwright version (its release already exists).
-    # Uses inputs directly: the env context is not available in a job-level if.
+    # Reads the input directly, as env is not available in job-level ifs.
     if: (github.event.inputs.patchright_release || '') == '' || needs.check-release-version.outputs.previous_playwright_version != needs.check-release-version.outputs.playwright_version
     runs-on: ubuntu-latest
     permissions:
-      contents: write # gh release create
+      contents: write
     steps:
       - name: Create Patchright Release
         env:
