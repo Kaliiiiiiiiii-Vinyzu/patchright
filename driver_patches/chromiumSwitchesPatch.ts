@@ -39,6 +39,10 @@ export function patchChromiumSwitches(project: Project) {
 		"'--metrics-recording-only'",
 		"'--unsafely-disable-devtools-self-xss-warnings'",
 		"'--disable-back-forward-cache'",
+		"'--force-color-profile=srgb'",
+		"'--disable-background-timer-throttling'",
+		"'--disable-renderer-backgrounding'",
+		"'--disable-backgrounding-occluded-windows'",
 	];
 	chromiumSwitchesArray
 		.getElements()

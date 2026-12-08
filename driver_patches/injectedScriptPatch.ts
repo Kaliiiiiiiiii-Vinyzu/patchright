@@ -1,4 +1,5 @@
-import type { Project } from "ts-morph";
+import { type Project, SyntaxKind } from "ts-morph";
+import { assertDefined } from "./utils.ts";
 
 // ------------------------------
 // injected/src/injectedScript.ts
@@ -24,4 +25,12 @@ export function patchInjectedScript(project: Project) {
 		.getMethodOrThrow("_setupGlobalListenersRemovalDetection")
 		.getVariableDeclarationOrThrow("customEventName")
 		.setInitializer("Math.random().toString(36).slice(2)");
+
+	// -- _setupHitTargetInterceptors Method --
+	assertDefined(
+		injectedScriptClass
+			.getMethodOrThrow("_setupHitTargetInterceptors")
+			.getDescendantsOfKind(SyntaxKind.PropertyAssignment)
+			.find(property => property.getName() === "passive"),
+	).setInitializer("event === 'touchstart'");
 }

@@ -334,6 +334,15 @@ export function patchCRPage(project: Project) {
 			const frameTree = await this._client._sendMayFail('Page.getFrameTree');
 			for (const childFrameTree of frameTree?.frameTree.childFrames || [])
 				this._handleFrameTree(childFrameTree, []);
+			// Restored out-of-process iframes attach before the main frame commit removes them, so attach them again.
+			for (const childSession of this._childSessions) {
+				const childFrameTree = await childSession._client._sendMayFail('Page.getFrameTree');
+				const parentFrameId = childFrameTree?.frameTree.frame.parentId;
+				if (!parentFrameId || this._page.frameManager.frame(childSession._targetId) || !this._page.frameManager.frame(parentFrameId))
+					continue;
+				this._page.frameManager.frameAttached(childSession._targetId, parentFrameId);
+				childSession._handleFrameTree(childFrameTree.frameTree, []);
+			}
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
 		}

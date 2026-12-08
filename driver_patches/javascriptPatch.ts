@@ -58,6 +58,18 @@ export function patchJavascript(project: Project) {
 			.find(call => call.getExpression().getText() === "context._evaluateWithArguments"),
 	).addArgument("options.userGesture");
 
+	// -- _utilityScript Method --
+	// Workers have no isolated world, and page code could redefine globalThis there, so use the script's this instead.
+	const utilityScriptSource = assertDefined(
+		javascriptSourceFile
+			.getClassOrThrow("ExecutionContext")
+			.getMethodOrThrow("_utilityScript")
+			.getFirstDescendantByKind(SyntaxKind.TemplateExpression),
+	);
+	utilityScriptSource.replaceWithText(
+		utilityScriptSource.getText().replace("UtilityScript())(globalThis,", "UtilityScript())(this,"),
+	);
+
 	// -------JSHandle Class -------
 	const jsHandleClass = javascriptSourceFile.getClassOrThrow("JSHandle");
 	// Let user-requested handle evaluations pass their gesture down.
