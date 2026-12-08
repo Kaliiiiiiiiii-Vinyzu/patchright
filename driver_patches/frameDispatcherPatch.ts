@@ -1,4 +1,5 @@
 import { type Project, SyntaxKind } from "ts-morph";
+import { assertDefined } from "./utils.ts";
 
 // -------------------------------------
 // server/dispatchers/frameDispatcher.ts
@@ -20,7 +21,7 @@ export function patchFrameDispatcher(project: Project) {
 				await this._frame.evaluateExpression(
 					progress,
 					params.expression,
-					{ isFunction: params.isFunction, world: params.isolatedContext ? 'utility': 'main' },
+					{ isFunction: params.isFunction, world: params.isolatedContext ? 'utility': 'main', userGesture: params.isolatedContext === false },
 					parseArgument(params.arg)
 				)
 			)
@@ -37,13 +38,21 @@ export function patchFrameDispatcher(project: Project) {
 						this._frame.evaluateExpressionHandle(
 							progress,
 							params.expression,
-							{ isFunction: params.isFunction, world: params.isolatedContext ? 'utility': 'main' },
+							{ isFunction: params.isFunction, world: params.isolatedContext ? 'utility': 'main', userGesture: params.isolatedContext === false },
 							parseArgument(params.arg)
 					)
 				)
 			)
 		};
 	`);
+
+	// -- evalOnSelector Method --
+	const frameEvalOnSelectorMethod = frameDispatcherClass.getMethodOrThrow("evalOnSelector");
+	assertDefined(
+		frameEvalOnSelectorMethod
+			.getDescendantsOfKind(SyntaxKind.CallExpression)
+			.find(call => call.getExpression().getText() === "this._frame.evalOnSelector"),
+	).addArgument("params.isolatedContext");
 
 	// -- evaluateExpression Method --
 	const frameEvalOnSelectorAllExpressionMethod = frameDispatcherClass.getMethodOrThrow("evalOnSelectorAll");
@@ -62,4 +71,18 @@ export function patchFrameDispatcher(project: Project) {
 			)
 		};
 	`);
+
+	// -- waitForFunction Method --
+	const waitForFunctionCalls = frameDispatcherClass
+		.getMethodOrThrow("waitForFunction")
+		.getDescendantsOfKind(SyntaxKind.CallExpression);
+	assertDefined(
+		waitForFunctionCalls.find(call => call.getExpression().getText() === "this._frame.waitForFunctionExpression"),
+	).addArgument("params.isolatedContext ? 'utility' : 'main'");
+	// Locator.waitForFunction polls on the element in the isolated world too.
+	assertDefined(
+		waitForFunctionCalls.find(
+			call => call.getExpression().getText() === "this._frame.waitForFunctionExpressionOnElement",
+		),
+	).addArgument("params.isolatedContext");
 }

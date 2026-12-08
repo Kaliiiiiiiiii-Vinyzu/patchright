@@ -22,10 +22,10 @@ clientPatches.patchBrowserContext(project);
 // ----------------------
 clientPatches.patchClientHelper(project);
 
-// ---------------
-// client/clock.ts
-// ---------------
-clientPatches.patchClock(project);
+// -----------------------
+// client/elementHandle.ts
+// -----------------------
+clientPatches.patchElementHandle(project);
 
 // ---------------
 // client/frame.ts
@@ -51,11 +51,6 @@ clientPatches.patchNetwork(project);
 // client/page.ts
 // --------------
 clientPatches.patchPage(project);
-
-// ----------------------
-// client/tracing.ts
-// ----------------------
-clientPatches.patchTracing(project);
 
 // ----------------
 // client/worker.ts
@@ -117,6 +112,11 @@ patches.patchCRServiceWorker(project);
 // ---------------------
 patches.patchCredentials(project);
 
+// -------------
+// server/dom.ts
+// -------------
+patches.patchDom(project);
+
 // ----------------
 // server/frames.ts
 // ----------------
@@ -146,6 +146,11 @@ patches.patchUtilityScriptSerializers(project);
 // injected/src/utilityScript.ts
 // -----------------------------
 patches.patchUtilityScript(project);
+
+// ------------------------------
+// injected/src/injectedScript.ts
+// ------------------------------
+patches.patchInjectedScript(project);
 
 // ---------------------
 // server/pageBinding.ts
@@ -178,6 +183,11 @@ patches.patchLaunchApp(project);
 patches.patchFrameDispatcher(project);
 
 // ----------------------------------------------
+// server/dispatchers/elementHandlerDispatcher.ts
+// ----------------------------------------------
+patches.patchElementHandlerDispatcher(project);
+
+// ----------------------------------------------
 // server/dispatchers/browserContextDispatcher.ts
 // ----------------------------------------------
 patches.patchBrowserContextDispatcher(project);
@@ -186,11 +196,6 @@ patches.patchBrowserContextDispatcher(project);
 // server/network.ts
 // -----------------
 patches.patchNetwork(project);
-
-// ---------------------------------------------
-// server/dispatchers/networkDispatchers.ts
-// ---------------------------------------------
-patches.patchNetworkDispatchers(project);
 
 // ----------------------------------------
 // server/dispatchers/jsHandleDispatcher.ts
@@ -244,11 +249,15 @@ async function mutateYaml(path: string, callback: (document: any) => void) {
 await mutateYaml("packages/protocol/spec/frame.yml", protocol => {
 	protocol.Frame.commands.evaluateExpression.parameters.isolatedContext = "boolean?";
 	protocol.Frame.commands.evaluateExpressionHandle.parameters.isolatedContext = "boolean?";
+	protocol.Frame.commands.evalOnSelector.parameters.isolatedContext = "boolean?";
 	protocol.Frame.commands.evalOnSelectorAll.parameters.isolatedContext = "boolean?";
+	protocol.Frame.commands.waitForFunction.parameters.isolatedContext = "boolean?";
 });
 await mutateYaml("packages/protocol/spec/handles.yml", protocol => {
 	protocol.JSHandle.commands.evaluateExpression.parameters.isolatedContext = "boolean?";
 	protocol.JSHandle.commands.evaluateExpressionHandle.parameters.isolatedContext = "boolean?";
+	protocol.ElementHandle.commands.evalOnSelector.parameters.isolatedContext = "boolean?";
+	protocol.ElementHandle.commands.evalOnSelectorAll.parameters.isolatedContext = "boolean?";
 });
 await mutateYaml("packages/protocol/spec/worker.yml", protocol => {
 	protocol.Worker.commands.evaluateExpression.parameters.isolatedContext = "boolean?";
@@ -256,9 +265,6 @@ await mutateYaml("packages/protocol/spec/worker.yml", protocol => {
 });
 await mutateYaml("packages/protocol/spec/mixins.yml", protocol => {
 	protocol.ContextOptions.properties.focusControl = "boolean?";
-});
-await mutateYaml("packages/protocol/spec/network.yml", protocol => {
-	protocol.Route.commands.continue.parameters.patchrightInitScript = "boolean?";
 });
 
 // Save and format all patched TypeScript sources before they are built.

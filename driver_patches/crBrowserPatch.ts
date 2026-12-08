@@ -29,14 +29,15 @@ export function patchCRBrowser(project: Project) {
 			await (page.delegate as CRPage).exposeBinding(binding);
 	`);
 
-	// -- doRemoveExposedBindings Method --
+	// -- doRemoveExposedBinding Method --
 	crBrowserContextClass.addMethod({
-		name: "doRemoveExposedBindings",
+		name: "doRemoveExposedBinding",
 		isAsync: true,
+		parameters: [{ name: "binding", type: "PageBinding" }],
 	});
-	const doRemoveExposedBindingsMethod = crBrowserContextClass.getMethodOrThrow("doRemoveExposedBindings");
-	doRemoveExposedBindingsMethod.setBodyText(`
+	const doRemoveExposedBindingMethod = crBrowserContextClass.getMethodOrThrow("doRemoveExposedBinding");
+	doRemoveExposedBindingMethod.setBodyText(`
 		for (const page of this.pages())
-			await (page.delegate as CRPage).removeExposedBindings();
+			await (page.delegate as CRPage).removeExposedBinding(binding);
 	`);
 }

@@ -38,10 +38,30 @@ export function patchSnapshotterInjected(project: Project) {
 	// Remove properties and methods related to CSS interception
 	streamerClass.getPropertyOrThrow("_staleStyleSheets").remove();
 	streamerClass.getPropertyOrThrow("_readingStyleSheet").remove();
+	streamerClass.getPropertyOrThrow("_modifiedStyleSheets").remove();
 	streamerClass.getMethodOrThrow("_interceptNativeMethod").remove();
 	streamerClass.getMethodOrThrow("_interceptNativeAsyncMethod").remove();
 	streamerClass.getMethodOrThrow("_interceptNativeGetter").remove();
 	streamerClass.getMethodOrThrow("_invalidateStyleSheet").remove();
+
+	// -- markTargetElements Method --
+	streamerClass.getMethodOrThrow("_refreshListenersWhenNeeded").remove();
+	streamerClass.getMethodOrThrow("_refreshListeners").remove();
+	assertDefined(
+		streamerClass
+			.getMethodOrThrow("_ensureObservingCurrentDocument")
+			.getStatements()
+			.find(statement => statement.getText() === "this._refreshListenersWhenNeeded();"),
+	).remove();
+	streamerClass.addMethod({
+		name: "markTargetElements",
+		parameters: [{ name: "markedElements", type: "Set<Element>" }],
+		statements: `
+			++this._targetGeneration;
+			for (const element of markedElements)
+				(element as any).__playwright_target__ = this._targetGeneration;
+		`,
+	});
 
 	// -- _updateStyleElementStyleSheetTextIfNeeded Method --
 	const updateStyleElementStyleMethod = streamerClass.getMethodOrThrow("_updateStyleElementStyleSheetTextIfNeeded");

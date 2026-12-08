@@ -7,11 +7,6 @@ import { assertDefined } from "./utils.ts";
 export function patchCRPage(project: Project) {
 	// Add source file to the project
 	const crPageSourceFile = project.addSourceFileAtPath("packages/playwright-core/src/server/chromium/crPage.ts");
-	// Add the custom import and comment at the start of the file
-	crPageSourceFile.addImportDeclaration({
-		moduleSpecifier: "crypto",
-		defaultImport: "crypto",
-	});
 
 	// ------- CRPage Class -------
 	const crPageClass = crPageSourceFile.getClassOrThrow("CRPage");
@@ -39,14 +34,11 @@ export function patchCRPage(project: Project) {
 		}),
 	);
 
-	// Sync request interception and create a unique init script tag.
+	// Sync request interception without an unhandled rejection.
 	const updateRequestInterceptionStatement = assertDefined(
 		crPageConstructor.getStatements().find(statement => statement.getText() === "this.updateRequestInterception();"),
 	);
-	updateRequestInterceptionStatement.replaceWithText(`
-		this.updateRequestInterception().catch(() => {});
-		this.initScriptTag = crypto.randomBytes(20).toString('hex');
-	`);
+	updateRequestInterceptionStatement.replaceWithText("this.updateRequestInterception().catch(() => {});");
 	const initializePageStatement = assertDefined(
 		crPageConstructor
 			.getStatements()
@@ -74,24 +66,17 @@ export function patchCRPage(project: Project) {
 		await Promise.all(this._page.frames().map(frame => frame.evaluateExpression(nullProgress, binding.source, { isFunction: false, world: 'main' }).catch(e => {})));
 	`);
 
-	// -- removeExposedBindings Method --
+	// -- removeExposedBinding Method --
 	crPageClass.addMethod({
-		name: "removeExposedBindings",
+		name: "removeExposedBinding",
 		isAsync: true,
+		parameters: [{ name: "binding", type: "PageBinding" }],
 	});
-	const crRemoveExposedBindingsMethod = crPageClass.getMethodOrThrow("removeExposedBindings");
-	// Remove all exposed bindings from all frame sessions
-	crRemoveExposedBindingsMethod.setBodyText(`
-		await this._forAllFrameSessions(frame => frame._removeExposedBindings());
+	const crRemoveExposedBindingMethod = crPageClass.getMethodOrThrow("removeExposedBinding");
+	// Remove a disposed binding from all frame sessions
+	crRemoveExposedBindingMethod.setBodyText(`
+		await this._forAllFrameSessions(frame => frame._removeExposedBinding(binding));
 	`);
-
-	// -- addInitScript Method --
-	const addInitScriptMethod = crPageClass.getMethodOrThrow("addInitScript");
-	// Insert a statement to push init scripts to the page's initScripts array for later evaluation
-	addInitScriptMethod
-		.getBodyOrThrow()
-		.asKindOrThrow(SyntaxKind.Block)
-		.insertStatements(0, "this._page.initScripts.push(initScript);");
 
 	// -- _sessionForFrame Method --
 	const sessionForFrameMethod = crPageClass.getMethodOrThrow("_sessionForFrame");
@@ -105,16 +90,6 @@ export function patchCRPage(project: Project) {
 	frameSessionClass.addProperty({
 		name: "_exposedBindingNames",
 		type: "string[]",
-		initializer: "[]",
-	});
-	frameSessionClass.addProperty({
-		name: "_evaluateOnNewDocumentScripts",
-		type: "InitScript[]",
-		initializer: "[]",
-	});
-	frameSessionClass.addProperty({
-		name: "_parsedExecutionContextIds",
-		type: "number[]",
 		initializer: "[]",
 	});
 	frameSessionClass.addProperty({
@@ -143,21 +118,6 @@ export function patchCRPage(project: Project) {
 	`);
 
 	const promisesDeclaration = initializeFrameSessionMethod.getVariableDeclarationOrThrow("promises");
-	// An opener can block renderer setup while window.open() waits for the popup to resume.
-	const resumeTargetStatement = assertDefined(
-		initializeFrameSessionMethod
-			.getStatements()
-			.find(
-				statement => statement.getText() === "promises.push(this._client.send('Runtime.runIfWaitingForDebugger'));",
-			),
-	);
-	initializeFrameSessionMethod.insertStatements(
-		resumeTargetStatement.getChildIndex(),
-		`
-		if (this._isMainFrame() && !this._crPage._opener)
-			await Promise.all(promises);
-	`,
-	);
 	// Find the initializer array
 	const promisesInitializer = promisesDeclaration.getInitializerIfKindOrThrow(SyntaxKind.ArrayLiteralExpression);
 	// Find the relevant element inside the array that we need to update
@@ -166,7 +126,10 @@ export function patchCRPage(project: Project) {
 		.filter(
 			element =>
 				element.getText().includes("this._client.send('Runtime.enable'") ||
-				element.getText().includes("this._client.send('Runtime.addBinding', { name: PageBinding.kPlaywrightBinding })"),
+				element
+					.getText()
+					.includes("this._client.send('Runtime.addBinding', { name: PageBinding.kPlaywrightBinding })") ||
+				element.getText().startsWith("this._client.send('Page.addScriptToEvaluateOnNewDocument', {"),
 		)
 		.forEach(element => {
 			promisesInitializer.removeElement(element);
@@ -236,18 +199,36 @@ export function patchCRPage(project: Project) {
 		if (this._isMainFrame() && !this._crPage._browserContext._options.focusControl)
 			promises.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
 	`);
-	// Install binding wrappers before dependent init scripts.
-	const initScriptLoop = assertDefined(
+	// Install binding wrappers before dependent init scripts, right after the target resumes.
+	// Without Runtime.enable, Chrome runs scripts registered on a paused about:blank popup twice.
+	assertDefined(
 		initializeFrameSessionMethodBody
 			.getDescendantsOfKind(SyntaxKind.ForOfStatement)
 			.find(statement => statement.getText().includes("this._crPage._page.allInitScripts()")),
+	).remove();
+	const resumeStatement = assertDefined(
+		initializeFrameSessionMethodBody
+			.getStatements()
+			.find(
+				statement => statement.getText() === "promises.push(this._client.send('Runtime.runIfWaitingForDebugger'));",
+			),
 	);
-	initScriptLoop.replaceWithText(`
-		promises.push(Promise.all(this._crPage._page.allBindings().map(binding => this._initBinding(binding))).then(() =>
-			Promise.all([...this._crPage._browserContext.initScripts, ...this._crPage._page.initScripts]
-				.map(initScript => this._evaluateOnNewDocument(initScript, 'main', true)))
-		));
-	`);
+	initializeFrameSessionMethodBody.insertStatements(
+		resumeStatement.getChildIndex() + 1,
+		`
+		if (!this._page.isStorageStatePage) {
+			for (const binding of this._crPage._page.allBindings())
+				promises.push(this._initBinding(binding));
+			for (const initScript of [...this._crPage._browserContext.initScripts, ...this._crPage._page.initScripts])
+				promises.push(this._evaluateOnNewDocument(initScript, 'main', true));
+		}
+	`,
+	);
+	assertDefined(
+		initializeFrameSessionMethodBody
+			.getStatements()
+			.find(statement => statement.getText().startsWith("if (browserOptions.isWebView)")),
+	).remove();
 
 	// A dialog can block the first navigation from committing, so allow the initialized page to be reported and handled.
 	frameSessionClass.getMethodOrThrow("_onDialog").insertStatements(0, `
@@ -293,42 +274,30 @@ export function patchCRPage(project: Project) {
 		await Promise.all([
 			this._client._sendMayFail('Runtime.addBinding', { name: binding.name }),
 			...contextIds.map(executionContextId => this._client._sendMayFail('Runtime.addBinding', { name: binding.name, executionContextId })),
+			this._evaluateOnNewDocument(binding.initScript, 'main', true),
 		]);
-
-		// Install the wrapper before later init scripts and in all existing contexts.
-		await this._evaluateOnNewDocument(binding.initScript, 'main', true);
 	`);
 
-	// -- _removeExposedBindings Method --
+	// -- _removeExposedBinding Method --
 	frameSessionClass.addMethod({
-		name: "_removeExposedBindings",
+		name: "_removeExposedBinding",
 		isAsync: true,
+		parameters: [{ name: "binding", type: "PageBinding" }],
 	});
-	const fsRemoveExposedBindingsMethod = frameSessionClass.getMethodOrThrow("_removeExposedBindings");
-	fsRemoveExposedBindingsMethod.setBodyText(`
-		const toRetain: string[] = [];
-		const toRemove: string[] = [];
-		for (const name of this._exposedBindingNames)
-			(name.startsWith('__pw_') ? toRetain : toRemove).push(name);
-		this._exposedBindingNames = toRetain;
-		await Promise.all(toRemove.map(name => this._client.send('Runtime.removeBinding', { name })));
+	const fsRemoveExposedBindingMethod = frameSessionClass.getMethodOrThrow("_removeExposedBinding");
+	// Stop replaying the binding into execution contexts created later.
+	fsRemoveExposedBindingMethod.setBodyText(`
+		this._exposedBindingNames = this._exposedBindingNames.filter(name => name !== binding.name);
+		this._exposedBindingScripts = this._exposedBindingScripts.filter(source => source !== binding.source);
+		await this._client._sendMayFail('Runtime.removeBinding', { name: binding.name });
 	`);
 
 	// -- _onLifecycleEvent Method --
 	const onLifecycleEventMethod = frameSessionClass.getMethodOrThrow("_onLifecycleEvent");
 	onLifecycleEventMethod.setIsAsync(true);
 	onLifecycleEventMethod.addStatements(`
-		// Only do full init script cleanup on load to reduce CDP round-trip pressure.
 		if (event.name !== "load")
 		  return;
-		var document = await this._client._sendMayFail("DOM.getDocument");
-		if (!document) return
-		var query = await this._client._sendMayFail("DOM.querySelectorAll", {
-		  nodeId: document.root.nodeId,
-		  selector: "[class=" + this._crPage.initScriptTag + "]"
-		});
-		if (!query) return
-		for (const nodeId of query.nodeIds) await this._client._sendMayFail("DOM.removeNode", { nodeId: nodeId });
 		// ensuring execution context
 		try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
 	`);
@@ -351,7 +320,23 @@ export function patchCRPage(project: Project) {
 	// -- _onFrameNavigated Method --´
 	const onFrameNavigatedMethod = frameSessionClass.getMethodOrThrow("_onFrameNavigated");
 	onFrameNavigatedMethod.setIsAsync(true);
+	// Patchright keeps the back/forward cache enabled, and a restored page does not fire its load events again.
+	onFrameNavigatedMethod.addParameter({ name: "type", type: "Protocol.Page.NavigationType", hasQuestionToken: true });
+	assertDefined(
+		frameSessionClass
+			.getMethodOrThrow("_addRendererListeners")
+			.getDescendantsOfKind(SyntaxKind.CallExpression)
+			.find(call => call.getText() === "this._onFrameNavigated(event.frame, false)"),
+	).addArgument("event.type");
 	onFrameNavigatedMethod.addStatements(`
+		if (type === 'BackForwardCacheRestore') {
+			// Chromium only reports the restored main frame, so attach its child frames again before reporting it loaded.
+			const frameTree = await this._client._sendMayFail('Page.getFrameTree');
+			for (const childFrameTree of frameTree?.frameTree.childFrames || [])
+				this._handleFrameTree(childFrameTree, []);
+			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
+			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
+		}
 		const functionBindings = this._page.allBindings().filter(binding => binding.noGlobal);
 		if (this._page.allBindings().length) {
 			try {
@@ -360,21 +345,6 @@ export function patchCRPage(project: Project) {
 					binding.dispatchFunction(this._page, context).catch(() => {});
 			} catch { }
 		}
-		// patchright: For non-initial navigations, skip DOM cleanup since the document just changed
-		// and init script tags haven't been re-added yet. The _onLifecycleEvent("load") handler
-		// will perform cleanup after the page finishes loading.
-		if (!initial) {
-			try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
-			return;
-		}
-		var document = await this._client._sendMayFail("DOM.getDocument");
-		if (!document) return
-		var query = await this._client._sendMayFail("DOM.querySelectorAll", {
-			nodeId: document.root.nodeId,
-			selector: "[class=" + this._crPage.initScriptTag + "]"
-		});
-		if (!query) return
-		for (const nodeId of query.nodeIds) await this._client._sendMayFail("DOM.removeNode", { nodeId: nodeId });
 		// ensuring execution context
 		try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
 	`);
@@ -427,12 +397,12 @@ export function patchCRPage(project: Project) {
 		}
 	`);
 
-	// -- _onAttachedToTarget Method --
-	const onAttachedToTargetMethod = frameSessionClass.getMethodOrThrow("_onAttachedToTarget");
-	onAttachedToTargetMethod.setIsAsync(true);
+	// -- _initializeWorker Method --
+	const initializeWorkerMethod = frameSessionClass.getMethodOrThrow("_initializeWorker");
+	initializeWorkerMethod.setIsAsync(true);
 	// Intercept the Runtime.executionContextCreated event to create execution contexts and extract globalThis objectId
 	const sessionOnceCall = assertDefined(
-		onAttachedToTargetMethod
+		initializeWorkerMethod
 			.getDescendantsOfKind(SyntaxKind.ExpressionStatement)
 			.find(statement => statement.getText().includes("session.once('Runtime.executionContextCreated'")),
 	);
@@ -440,7 +410,7 @@ export function patchCRPage(project: Project) {
 		sessionOnceCall.getChildIndex() + 1,
 		`
 			var globalThis = await session._sendMayFail('Runtime.evaluate', {
-				expression: "globalThis",
+				expression: "this",
 				serializationOptions: { serialization: "idOnly" }
 			});
 			if (globalThis && globalThis.result && globalThis.result.objectId) {
@@ -455,7 +425,7 @@ export function patchCRPage(project: Project) {
 
 	// Remove `Runtime.enable` calls
 	const runtimeStatementToRemove = assertDefined(
-		onAttachedToTargetMethod
+		initializeWorkerMethod
 			.getStatements()
 			.find(statement => statement.getText().includes("session._sendMayFail('Runtime.enable');")),
 	);
@@ -501,8 +471,6 @@ export function patchCRPage(project: Project) {
 
 	// -- _removeEvaluatesOnNewDocument Method --
 	frameSessionClass.getMethodOrThrow("_removeEvaluatesOnNewDocument").setBodyText(`
-			const toRemove = new Set(initScripts);
-			this._evaluateOnNewDocumentScripts = this._evaluateOnNewDocumentScripts.filter(script => !toRemove.has(script));
 			const ids: string[] = [];
 			for (const script of initScripts) {
 				const id = this._initScriptIds.get(script);

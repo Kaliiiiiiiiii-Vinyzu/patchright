@@ -59,6 +59,16 @@ export function patchPage(project: Project) {
 		}
 	`,
 	);
+	// Stop the delegate from installing the disposed binding into new execution contexts.
+	const removeInitScriptsStatement = assertDefined(
+		removeExposedBindingMethod
+			.getStatements()
+			.find(statement => statement.getText() === "await this.delegate.removeInitScripts([binding.initScript]);"),
+	);
+	removeExposedBindingMethod.insertStatements(
+		removeInitScriptsStatement.getChildIndex() + 1,
+		"await this.delegate.removeExposedBinding(binding);",
+	);
 
 	// -- allInitScripts Method --
 	pageClass.getMethodOrThrow("allInitScripts").remove();
@@ -223,17 +233,6 @@ export function patchPage(project: Project) {
 		}
 	`);
 
-	// ------- InitScript Class -------
-	const initScriptClass = pageSourceFile.getClassOrThrow("InitScript");
-	// -- InitScript Constructor --
-	const initScriptConstructorAssignment = assertDefined(
-		initScriptClass
-			.getConstructors()[0]
-			.getStatements()
-			.find(s => s.getKind() === SyntaxKind.ExpressionStatement && s.getText().includes("this.source = `(() => {")),
-	);
-	initScriptConstructorAssignment.replaceWithText("this.source = `(() => { ${source} })();`;");
-
 	// ------- Worker Class -------
 	const workerClass = pageSourceFile.getClassOrThrow("Worker");
 	// -- evaluateExpression Method --
@@ -246,11 +245,11 @@ export function patchPage(project: Project) {
 			hasQuestionToken: true,
 		});
 		workerEvaluateMethod.replaceWithText(
-			workerEvaluateMethod.getText().replace(/await this\._executionContextPromise/g, "context"),
+			workerEvaluateMethod.getText().replace(/await this\._executionContext\(progress\)/g, "context"),
 		);
 		// Insert the new line of code after the responseAwaitStatement
 		workerEvaluateMethod.insertStatements(0, `
-			let context = await this._executionContextPromise;
+			let context = await this._executionContext(progress);
 			if (context instanceof domValue.FrameExecutionContext) {
 				const frame = context.frame;
 				if (frame) {

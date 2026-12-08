@@ -23,7 +23,7 @@ it('should support representative locator operations in closed shadow roots @pat
     root.innerHTML = '<button class="item action" data-value="button">Click me</button><input value="input value">';
     window['clickCount'] = 0;
     root.querySelector('button')!.addEventListener('click', () => ++window['clickCount']);
-  }, undefined, undefined, false);
+  }, undefined, { isolatedContext: false });
 
   const button = page.locator('#host .action');
   expect(await button.count()).toBe(1);
@@ -37,7 +37,7 @@ it('should support representative locator operations in closed shadow roots @pat
   expect(await page.locator('#host .item').allTextContents()).toEqual(['Click me']);
 
   await button.click();
-  expect(await page.evaluate(() => window['clickCount'], undefined, undefined, false)).toBe(1);
+  expect(await page.evaluate(() => window['clickCount'], undefined, { isolatedContext: false })).toBe(1);
 });
 
 it('should preserve order and locator composition after closed shadow DOM changes @patchright', async ({ page }) => {
@@ -48,7 +48,7 @@ it('should preserve order and locator composition after closed shadow DOM change
     const nestedRoot = root.querySelector('#nested')!.attachShadow({ mode: 'closed' });
     nestedRoot.innerHTML = '<span class="entry" data-kind="target">nested</span>';
     window['shadowRootForTest'] = root;
-  }, undefined, undefined, false);
+  }, undefined, { isolatedContext: false });
 
   const entries = page.locator('.entry');
   await expect(entries).toHaveCount(4);
@@ -61,7 +61,7 @@ it('should preserve order and locator composition after closed shadow DOM change
 
   await page.evaluate(() => {
     window['shadowRootForTest'].querySelector('.entry')!.textContent = 'shadow-updated';
-  }, undefined, undefined, false);
+  }, undefined, { isolatedContext: false });
   expect(await entries.allTextContents()).toEqual(['light-1', 'shadow-updated', 'nested', 'light-2']);
 });
 
@@ -85,7 +85,7 @@ it('should locate nested closed shadow DOM through a cross-origin iframe and XPa
     const iframe = document.createElement('iframe');
     iframe.src = url;
     root.append(iframe);
-  }, frameUrl, undefined, false);
+  }, frameUrl, { isolatedContext: false });
   await frameNavigation;
 
   await expect(page.locator('iframe')).toHaveCount(1);

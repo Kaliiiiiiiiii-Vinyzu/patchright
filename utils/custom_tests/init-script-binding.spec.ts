@@ -33,7 +33,7 @@ it('should inject init scripts once without changing HTTP document parsing @patc
     compatMode: document.compatMode,
     charset: document.characterSet,
     body: document.querySelector('main')?.textContent,
-  }), undefined, undefined, false)).toEqual({
+  }), undefined, { isolatedContext: false })).toEqual({
     context: 1,
     page: 1,
     compatMode: 'CSS1Compat',
@@ -42,7 +42,7 @@ it('should inject init scripts once without changing HTTP document parsing @patc
   });
 
   await page.reload();
-  expect(await page.evaluate(() => [window['contextInitCount'], window['pageInitCount']], undefined, undefined, false)).toEqual([1, 1]);
+  expect(await page.evaluate(() => [window['contextInitCount'], window['pageInitCount']], undefined, { isolatedContext: false })).toEqual([1, 1]);
 });
 
 it('should keep functions and bindings available after frame and page navigation @patchright', async ({ context, page, server }) => {
@@ -62,15 +62,15 @@ it('should keep functions and bindings available after frame and page navigation
   }));
 
   const assertBindings = async () => {
-    expect(await page.evaluate(() => window['patchrightAdd'](2, 3), undefined, undefined, false)).toBe(5);
-    expect(await page.evaluate(() => window['patchrightSource'](), undefined, undefined, false)).toEqual({
+    expect(await page.evaluate(() => window['patchrightAdd'](2, 3), undefined, { isolatedContext: false })).toBe(5);
+    expect(await page.evaluate(() => window['patchrightSource'](), undefined, { isolatedContext: false })).toEqual({
       isMainFrame: true,
       url: server.PREFIX + '/patchright-binding.html',
     });
 
     const frame = page.frames()[1];
-    expect(await frame.evaluate(() => window['patchrightAdd'](4, 5), undefined, undefined, false)).toBe(9);
-    expect(await frame.evaluate(() => window['patchrightSource'](), undefined, undefined, false)).toEqual({
+    expect(await frame.evaluate(() => window['patchrightAdd'](4, 5), undefined, { isolatedContext: false })).toBe(9);
+    expect(await frame.evaluate(() => window['patchrightSource'](), undefined, { isolatedContext: false })).toEqual({
       isMainFrame: false,
       url: server.PREFIX + '/patchright-binding-frame.html',
     });
