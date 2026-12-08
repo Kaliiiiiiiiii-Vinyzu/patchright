@@ -1,4 +1,5 @@
 import { type Project, SyntaxKind } from "ts-morph";
+import { assertDefined } from "./utils.ts";
 
 // -----------------------------
 // server/chromium/crCoverage.ts
@@ -48,4 +49,15 @@ export function patchCRCoverage(project: Project) {
 			});
 		}
 	}
+
+	// -- CSSCoverage.stop Method --
+	// Keep the DOM agent enabled, its events keep the closed shadow root cache of the session up to date.
+	const domDisableCall = assertDefined(
+		crCoverageSourceFile
+			.getClassOrThrow("CSSCoverage")
+			.getMethodOrThrow("stop")
+			.getDescendantsOfKind(SyntaxKind.CallExpression)
+			.find(call => call.getText() === "this._client.send('DOM.disable')"),
+	);
+	domDisableCall.getParentIfKindOrThrow(SyntaxKind.ArrayLiteralExpression).removeElement(domDisableCall);
 }

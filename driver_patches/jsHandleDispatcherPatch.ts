@@ -24,5 +24,10 @@ export function patchJSHandleDispatcher(project: Project) {
 				.find(call => call.getExpression().getText().includes("this._object.evaluateExpression")),
 		);
 		jsHandleDispatcherEvaluateExpressionCall.addArgument("params.isolatedContext");
+		// A user gesture activates the page (navigator.userActivation), so only explicit main world evaluations get one.
+		jsHandleDispatcherEvaluateExpressionCall
+			.getArguments()[2]
+			.asKindOrThrow(SyntaxKind.ObjectLiteralExpression)
+			.addPropertyAssignment({ name: "userGesture", initializer: "params.isolatedContext === false" });
 	}
 }

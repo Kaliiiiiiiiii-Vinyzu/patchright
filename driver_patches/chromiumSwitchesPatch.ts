@@ -9,12 +9,12 @@ export function patchChromiumSwitches(project: Project) {
 		"packages/playwright-core/src/server/chromium/chromiumSwitches.ts",
 	);
 
-	// Keep native Presentation API errors consistent with regular Chrome.
+	// Keep native Presentation API errors and third-party storage partitioning consistent with regular Chrome.
 	chromiumSwitchesSourceFile
 		.getVariableDeclarationOrThrow("disabledFeatures")
 		.getInitializerIfKindOrThrow(SyntaxKind.CallExpression)
 		.getArguments()[0]
-		.replaceWithText("feature => feature && feature !== 'MediaRouter'");
+		.replaceWithText("feature => feature && feature !== 'MediaRouter' && feature !== 'ThirdPartyStoragePartitioning'");
 
 	// -- chromiumSwitches Array Variable --
 	const chromiumSwitchesArrow = chromiumSwitchesSourceFile
@@ -39,6 +39,10 @@ export function patchChromiumSwitches(project: Project) {
 		"'--metrics-recording-only'",
 		"'--unsafely-disable-devtools-self-xss-warnings'",
 		"'--disable-back-forward-cache'",
+		"'--force-color-profile=srgb'",
+		"'--disable-background-timer-throttling'",
+		"'--disable-renderer-backgrounding'",
+		"'--disable-backgrounding-occluded-windows'",
 	];
 	chromiumSwitchesArray
 		.getElements()

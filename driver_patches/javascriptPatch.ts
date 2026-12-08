@@ -1,4 +1,5 @@
-import type { Project } from "ts-morph";
+import { type Project, SyntaxKind } from "ts-morph";
+import { assertDefined } from "./utils.ts";
 
 // --------------------
 // server/javascript.ts
@@ -34,8 +35,54 @@ export function patchJavascript(project: Project) {
 		`,
 	});
 
+	// A user gesture activates the page (navigator.userActivation), so only user-requested evaluations pass one down.
+	executionContextDelegateInterface
+		.getMethodOrThrow("evaluateWithArguments")
+		.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
+	const evaluateWithArgumentsMethod = javascriptSourceFile
+		.getClassOrThrow("ExecutionContext")
+		.getMethodOrThrow("_evaluateWithArguments");
+	evaluateWithArgumentsMethod.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
+	assertDefined(
+		evaluateWithArgumentsMethod
+			.getDescendantsOfKind(SyntaxKind.CallExpression)
+			.find(call => call.getExpression().getText() === "this.delegate.evaluateWithArguments"),
+	).addArgument("userGesture");
+	const evaluateExpressionFunction = javascriptSourceFile.getFunctionOrThrow("evaluateExpression");
+	evaluateExpressionFunction
+		.getParameterOrThrow("options")
+		.setType("{ returnByValue?: boolean, isFunction?: boolean, userGesture?: boolean }");
+	assertDefined(
+		evaluateExpressionFunction
+			.getDescendantsOfKind(SyntaxKind.CallExpression)
+			.find(call => call.getExpression().getText() === "context._evaluateWithArguments"),
+	).addArgument("options.userGesture");
+
+	// -- _utilityScript Method --
+	// Workers have no isolated world, and page code could redefine globalThis there, so use the script's this instead.
+	const utilityScriptSource = assertDefined(
+		javascriptSourceFile
+			.getClassOrThrow("ExecutionContext")
+			.getMethodOrThrow("_utilityScript")
+			.getFirstDescendantByKind(SyntaxKind.TemplateExpression),
+	);
+	utilityScriptSource.replaceWithText(
+		utilityScriptSource.getText().replace("UtilityScript())(globalThis,", "UtilityScript())(this,"),
+	);
+
 	// -------JSHandle Class -------
 	const jsHandleClass = javascriptSourceFile.getClassOrThrow("JSHandle");
+	// Let user-requested handle evaluations pass their gesture down.
+	for (const methodName of [
+		"evaluateExpression",
+		"evaluateExpressionHandle",
+		"internalEvaluateExpression",
+		"_evaluateExpressionHandle",
+	])
+		jsHandleClass
+			.getMethodOrThrow(methodName)
+			.getParameterOrThrow("options")
+			.setType("{ isFunction?: boolean, userGesture?: boolean }");
 
 	// -- evaluateExpression Method --
 	const jsHandleEvaluateExpressionMethod = jsHandleClass.getMethodOrThrow("evaluateExpression");
@@ -57,7 +104,9 @@ export function patchJavascript(project: Project) {
 				}
 			}
 		}
-		return await progress.race(this.internalEvaluateExpression(expression, options, arg));
+		// Handles that stay in their own world only get the gesture in the main world.
+		const userGesture = options.userGesture && (this._context as any).world === 'main';
+		return await progress.race(this.internalEvaluateExpression(expression, { ...options, userGesture }, arg));
 	`);
 
 	// -- evaluateExpressionHandle Method --
@@ -80,6 +129,7 @@ export function patchJavascript(project: Project) {
 				}
 			}
 		}
-		return await progress.race(this._evaluateExpressionHandle(expression, options, arg));
+		const userGesture = options.userGesture && (this._context as any).world === 'main';
+		return await progress.race(this._evaluateExpressionHandle(expression, { ...options, userGesture }, arg));
 	`);
 }
