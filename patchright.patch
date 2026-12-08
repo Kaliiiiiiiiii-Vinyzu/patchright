@@ -5788,7 +5788,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/server/chromium/chromiumSwitches.ts patchright/node_modules/playwright-core/src/server/chromium/chromiumSwitches.ts
 ---
 +++
-@@ -51,62 +51,54 @@
+@@ -51,62 +51,50 @@
    'msForceBrowserSignIn',
    // Disables updating the preferred version in LaunchServices preferences on mac.
    'msEdgeUpdateLaunchServicesPreferredVersion',
@@ -5862,9 +5862,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +export const chromiumSwitches = (options?: { android?: boolean }) =>
 +  [
 +    '--disable-field-trial-config', // https://source.chromium.org/chromium/chromium/src/+/main:testing/variations/README.md
-+    '--disable-background-networking',
-+    '--disable-background-timer-throttling',
-+    '--disable-backgrounding-occluded-windows', // Avoids surprises like main request not being intercepted during page.goBack().
++    '--disable-background-networking', // Avoids surprises like main request not being intercepted during page.goBack().
 +    '--disable-breakpad', // Avoids unneeded network activity after startup.
 +    '--no-default-browser-check',
 +    '--disable-dev-shm-usage',
@@ -5873,9 +5871,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +    '--enable-features=' + enabledFeatures().join(','),
 +    '--disable-hang-monitor',
 +    '--disable-prompt-on-repost',
-+    '--disable-renderer-backgrounding',
 +    '--disable-updater-scheduler', // Prevents Edge-specific updater from being launched when Edge is launched on mac.
-+    '--force-color-profile=srgb',
 +    '--no-first-run',
 +    '--password-store=basic',
 +    '--use-mock-keychain',
@@ -8484,7 +8480,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        return;
      }
      if (parentFrameId && !this._page.frameManager.frame(parentFrameId)) {
-@@ -686,26 +778,46 @@
+@@ -686,26 +778,59 @@
      this._page.frameManager.frameAttached(frameId, parentFrameId);
    }
  
@@ -8511,6 +8507,19 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +      // Chromium only reports the restored main frame, so attach its child frames again before reporting it loaded.
 +      const frameTree = await this._client._sendMayFail('Page.getFrameTree');
 +      for (const childFrameTree of frameTree?.frameTree.childFrames || []) this._handleFrameTree(childFrameTree, []);
++      // Restored out-of-process iframes attach before the main frame commit removes them, so attach them again.
++      for (const childSession of this._childSessions) {
++        const childFrameTree = await childSession._client._sendMayFail('Page.getFrameTree');
++        const parentFrameId = childFrameTree?.frameTree.frame.parentId;
++        if (
++          !parentFrameId ||
++          this._page.frameManager.frame(childSession._targetId) ||
++          !this._page.frameManager.frame(parentFrameId)
++        )
++          continue;
++        this._page.frameManager.frameAttached(childSession._targetId, parentFrameId);
++        childSession._handleFrameTree(childFrameTree.frameTree, []);
++      }
 +      this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
 +      this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
 +    }
@@ -8543,7 +8552,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._page.frameManager.frameCommittedSameDocumentNavigation(frameId, url);
    }
  
-@@ -721,8 +833,7 @@
+@@ -721,8 +846,7 @@
        // Page.frameDetached arrives before Target.attachedToTarget.
        // We should keep the frame in the tree, and it will be used for the new target.
        const frame = this._page.frameManager.frame(frameId);
@@ -8553,7 +8562,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        return;
      }
      // Just a regular frame detach.
-@@ -730,32 +841,40 @@
+@@ -730,32 +854,40 @@
    }
  
    _onExecutionContextCreated(contextPayload: Protocol.Runtime.ExecutionContextDescription) {
@@ -8607,7 +8616,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    _onAttachedToTarget(parentSession: CRSession, event: Protocol.Target.attachedToTargetPayload) {
-@@ -776,12 +895,10 @@
+@@ -776,12 +908,10 @@
          const parentFrame = this._page.frameManager.frame(event.targetInfo.parentFrameId) ?? this._page.mainFrame();
          frame = this._page.frameManager.frameAttached(targetId, parentFrame._id);
        }
@@ -8622,7 +8631,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        }
        const frameSession = new FrameSession(this._crPage, session, targetId, this);
        this._crPage._sessions.set(targetId, frameSession);
-@@ -806,7 +923,7 @@
+@@ -806,7 +936,7 @@
      this._initializeWorker(session, event);
    }
  
@@ -8631,7 +8640,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      const url = event.targetInfo.url;
      const worker = new Worker(this._page, url);
      this._page.addWorker(event.sessionId, worker);
-@@ -814,33 +931,56 @@
+@@ -814,33 +944,56 @@
      session.once('Runtime.executionContextCreated', async event => {
        worker.createExecutionContext(new CRExecutionContext(session, event.context));
      });
@@ -8698,7 +8707,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._workerSessions.delete(sessionId);
      this._crPage._networkManager.removeSession(workerSession);
      workerSession.dispose();
-@@ -850,8 +990,7 @@
+@@ -850,8 +1003,7 @@
  
    _onDetachedFromTarget(parentSession: CRSession, event: Protocol.Target.detachedFromTargetPayload) {
      // This might be a worker...
@@ -8708,7 +8717,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  
      // ... or an oopif.
      const childFrameSession = this._crPage._sessions.get(event.targetId!);
-@@ -871,13 +1010,15 @@
+@@ -871,13 +1023,15 @@
      // In this case we don't know whether this is a remote frame detach,
      // or just a remote -> local transition. In the latter case, frameAttached
      // is already inflight, so let's make a safe roundtrip to ensure it arrives.
@@ -8731,7 +8740,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    _onWindowOpen(event: Protocol.Page.windowOpenPayload) {
-@@ -902,35 +1043,66 @@
+@@ -902,35 +1056,66 @@
        return;
      }
      const context = this._contextIdToContext.get(event.executionContextId);
@@ -8807,7 +8816,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    _onDialogClosed() {
-@@ -953,8 +1125,7 @@
+@@ -953,8 +1138,7 @@
  
    _onLogEntryAdded(event: Protocol.Log.entryAddedPayload) {
      const { level, text, args, source, url, lineNumber } = event.entry;
@@ -8817,7 +8826,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      if (source !== 'worker') {
        const location: types.ConsoleMessageLocation = {
          url: url || '',
-@@ -966,11 +1137,9 @@
+@@ -966,11 +1150,9 @@
    }
  
    async _onFileChooserOpened(event: Protocol.Page.fileChooserOpenedPayload) {
@@ -8831,7 +8840,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      let handle;
      try {
        const utilityContext = await frame.utilityContext();
-@@ -992,30 +1161,29 @@
+@@ -992,30 +1174,29 @@
  
    _onScreencastFrame(payload: Protocol.Page.screencastFramePayload) {
      const buffer = Buffer.from(payload.data, 'base64');
@@ -8875,7 +8884,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      const viewportSize = emulatedSize.viewport;
      const screenSize = emulatedSize.screen;
      const isLandscape = screenSize.width > screenSize.height;
-@@ -1026,25 +1194,23 @@
+@@ -1026,25 +1207,23 @@
        screenWidth: screenSize.width,
        screenHeight: screenSize.height,
        deviceScaleFactor: options.deviceScaleFactor || 1,
@@ -8911,7 +8920,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          if (this._crPage._browserContext.isPersistentContext()) {
            // FIXME: Chrome bug: OOPIF router is confused when hit target is
            // outside browser window.
-@@ -1052,10 +1218,12 @@
+@@ -1052,10 +1231,12 @@
            insets.height += 46;
          }
        }
@@ -8928,7 +8937,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
      // Make sure that the viewport emulationis set after the embedder window resize.
      promises.push(this._client.send('Emulation.setDeviceMetricsOverride', metricsOverride));
-@@ -1065,7 +1233,7 @@
+@@ -1065,7 +1246,7 @@
  
    async windowBounds(): Promise<WindowBounds> {
      const { bounds } = await this._client.send('Browser.getWindowBounds', {
@@ -8937,7 +8946,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
      return bounds;
    }
-@@ -1073,7 +1241,7 @@
+@@ -1073,7 +1254,7 @@
    async setWindowBounds(bounds: WindowBounds) {
      return await this._client.send('Browser.setWindowBounds', {
        windowId: this._windowId!,
@@ -8946,7 +8955,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
    }
  
-@@ -1110,14 +1278,17 @@
+@@ -1110,14 +1291,17 @@
  
    async _updateFileChooserInterception(initial: boolean) {
      const enabled = this._page.fileChooserIntercepted();
@@ -8967,7 +8976,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._initScriptIds.set(initScript, identifier);
    }
  
-@@ -1125,11 +1296,14 @@
+@@ -1125,11 +1309,14 @@
      const ids: string[] = [];
      for (const script of initScripts) {
        const id = this._initScriptIds.get(script);
@@ -8985,7 +8994,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async exposePlaywrightBinding() {
-@@ -1138,10 +1312,9 @@
+@@ -1138,10 +1325,9 @@
  
    async _getContentFrame(handle: dom.ElementHandle): Promise<frames.Frame | null> {
      const nodeInfo = await this._client.send('DOM.describeNode', {
@@ -8998,7 +9007,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      return this._page.frameManager.frame(nodeInfo.node.frameId);
    }
  
-@@ -1149,97 +1322,122 @@
+@@ -1149,97 +1335,122 @@
      // document.documentElement has frameId of the owner frame.
      const documentElement = await handle.evaluateHandle(node => {
        const doc = node as Document;
@@ -9161,7 +9170,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  }
  
  async function emulateLocale(session: CRSession, locale: string) {
-@@ -1249,8 +1447,7 @@
+@@ -1249,8 +1460,7 @@
      // All pages in the same renderer share locale. All such pages belong to the same
      // context and if locale is overridden for one of them its value is the same as
      // we are trying to set so it's not a problem.
@@ -9171,7 +9180,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      throw exception;
    }
  }
-@@ -1259,10 +1456,8 @@
+@@ -1259,10 +1469,8 @@
    try {
      await session.send('Emulation.setTimezoneOverride', { timezoneId: timezoneId });
    } catch (exception) {
@@ -9184,7 +9193,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      throw exception;
    }
  }
-@@ -1270,8 +1465,7 @@
+@@ -1270,8 +1478,7 @@
  // Chromium reference: https://source.chromium.org/chromium/chromium/src/+/main:components/embedder_support/user_agent_utils.cc;l=434;drc=70a6711e08e9f9e0d8e4c48e9ba5cab62eb010c2
  export function calculateUserAgentMetadata(options: types.BrowserContextOptions) {
    const ua = options.userAgent;
@@ -9194,7 +9203,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    const metadata: Protocol.Emulation.UserAgentMetadata = {
      mobile: !!options.isMobile,
      model: '',
-@@ -1299,15 +1493,13 @@
+@@ -1299,15 +1506,13 @@
    } else if (macOSMatch) {
      metadata.platform = 'macOS';
      metadata.platformVersion = macOSMatch[1];
@@ -17288,9 +17297,12 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    getProperties(object: JSHandle): Promise<Map<string, JSHandle>> {
-@@ -112,14 +142,27 @@
+@@ -110,16 +140,29 @@
+         ${globalsSnapshot}
+         const module = {};
          ${rawUtilityScriptSource.source}
-         return new (module.exports.UtilityScript())(globalThis, ${isUnderTest()});
+-        return new (module.exports.UtilityScript())(globalThis, ${isUnderTest()});
++        return new (module.exports.UtilityScript())(this, ${isUnderTest()});
        })();`;
 -      this._utilityScriptPromise = this.raceAgainstContextDestroyed(this.delegate.rawEvaluateHandle(this, source))
 -          .then(handle => {
@@ -21707,16 +21719,17 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        };
        for (const { url, content, contentType } of data.resourceOverrides) {
          if (typeof content === 'string') {
-@@ -160,23 +156,38 @@
+@@ -160,23 +156,39 @@
  
    private _onPage(page: Page) {
      // Annotate frame hierarchy so that snapshots could include frame ids.
 -    for (const frame of page.frames())
 -      this._annotateFrameHierarchy(frame);
 +    for (const frame of page.frames()) this._annotateFrameHierarchy(frame);
++    for (const frame of page.frames()) this._injectSnapshotStreamer(frame);
 +    this._eventListeners.push(
 +      eventsHelper.addEventListener(page, Page.Events.InternalFrameNavigatedToNewDocument, (frame: Frame) =>
-+        this._onFrameNavigated(frame),
++        this._injectSnapshotStreamer(frame),
 +      ),
 +    );
    }
@@ -21745,7 +21758,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +
 +  _initScriptSource: string | undefined;
 +
-+  async _onFrameNavigated(frame: Frame) {
++  async _injectSnapshotStreamer(frame: Frame) {
 +    if (!this._initScriptSource) return;
 +    try {
 +      await frame.nonStallingEvaluateInExistingContext(this._initScriptSource, 'utility');
@@ -25341,7 +25354,14 @@ diff -ruN -x protocol.yml --minimal playwright/packages/injected/src/injectedScr
      }).observe(this.document, { childList: true });
    }
  
-@@ -1504,16 +1641,27 @@
+@@ -1498,22 +1635,33 @@
+     const listener = (event: PointerEvent | MouseEvent | TouchEvent) => this._hitTargetInterceptor?.(event);
+     const addHitTargetInterceptorListeners = () => {
+       for (const event of this._allHitTargetInterceptorEvents)
+-        this.window.addEventListener(event as any, listener, { capture: true, passive: false });
++        this.window.addEventListener(event as any, listener, { capture: true, passive: event === 'touchstart' });
+     };
+     addHitTargetInterceptorListeners();
      this.onGlobalListenersRemoved.add(addHitTargetInterceptorListeners);
    }
  
@@ -32392,7 +32412,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/server/chromium/chromiumSwitches.ts patchright/packages/playwright-core/src/server/chromium/chromiumSwitches.ts
 ---
 +++
-@@ -51,62 +51,54 @@
+@@ -51,62 +51,50 @@
    'msForceBrowserSignIn',
    // Disables updating the preferred version in LaunchServices preferences on mac.
    'msEdgeUpdateLaunchServicesPreferredVersion',
@@ -32466,9 +32486,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +export const chromiumSwitches = (options?: { android?: boolean }) =>
 +  [
 +    '--disable-field-trial-config', // https://source.chromium.org/chromium/chromium/src/+/main:testing/variations/README.md
-+    '--disable-background-networking',
-+    '--disable-background-timer-throttling',
-+    '--disable-backgrounding-occluded-windows', // Avoids surprises like main request not being intercepted during page.goBack().
++    '--disable-background-networking', // Avoids surprises like main request not being intercepted during page.goBack().
 +    '--disable-breakpad', // Avoids unneeded network activity after startup.
 +    '--no-default-browser-check',
 +    '--disable-dev-shm-usage',
@@ -32477,9 +32495,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +    '--enable-features=' + enabledFeatures().join(','),
 +    '--disable-hang-monitor',
 +    '--disable-prompt-on-repost',
-+    '--disable-renderer-backgrounding',
 +    '--disable-updater-scheduler', // Prevents Edge-specific updater from being launched when Edge is launched on mac.
-+    '--force-color-profile=srgb',
 +    '--no-first-run',
 +    '--password-store=basic',
 +    '--use-mock-keychain',
@@ -35088,7 +35104,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        return;
      }
      if (parentFrameId && !this._page.frameManager.frame(parentFrameId)) {
-@@ -686,26 +778,46 @@
+@@ -686,26 +778,59 @@
      this._page.frameManager.frameAttached(frameId, parentFrameId);
    }
  
@@ -35115,6 +35131,19 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +      // Chromium only reports the restored main frame, so attach its child frames again before reporting it loaded.
 +      const frameTree = await this._client._sendMayFail('Page.getFrameTree');
 +      for (const childFrameTree of frameTree?.frameTree.childFrames || []) this._handleFrameTree(childFrameTree, []);
++      // Restored out-of-process iframes attach before the main frame commit removes them, so attach them again.
++      for (const childSession of this._childSessions) {
++        const childFrameTree = await childSession._client._sendMayFail('Page.getFrameTree');
++        const parentFrameId = childFrameTree?.frameTree.frame.parentId;
++        if (
++          !parentFrameId ||
++          this._page.frameManager.frame(childSession._targetId) ||
++          !this._page.frameManager.frame(parentFrameId)
++        )
++          continue;
++        this._page.frameManager.frameAttached(childSession._targetId, parentFrameId);
++        childSession._handleFrameTree(childFrameTree.frameTree, []);
++      }
 +      this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
 +      this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
 +    }
@@ -35147,7 +35176,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._page.frameManager.frameCommittedSameDocumentNavigation(frameId, url);
    }
  
-@@ -721,8 +833,7 @@
+@@ -721,8 +846,7 @@
        // Page.frameDetached arrives before Target.attachedToTarget.
        // We should keep the frame in the tree, and it will be used for the new target.
        const frame = this._page.frameManager.frame(frameId);
@@ -35157,7 +35186,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        return;
      }
      // Just a regular frame detach.
-@@ -730,32 +841,40 @@
+@@ -730,32 +854,40 @@
    }
  
    _onExecutionContextCreated(contextPayload: Protocol.Runtime.ExecutionContextDescription) {
@@ -35211,7 +35240,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    _onAttachedToTarget(parentSession: CRSession, event: Protocol.Target.attachedToTargetPayload) {
-@@ -776,12 +895,10 @@
+@@ -776,12 +908,10 @@
          const parentFrame = this._page.frameManager.frame(event.targetInfo.parentFrameId) ?? this._page.mainFrame();
          frame = this._page.frameManager.frameAttached(targetId, parentFrame._id);
        }
@@ -35226,7 +35255,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        }
        const frameSession = new FrameSession(this._crPage, session, targetId, this);
        this._crPage._sessions.set(targetId, frameSession);
-@@ -806,7 +923,7 @@
+@@ -806,7 +936,7 @@
      this._initializeWorker(session, event);
    }
  
@@ -35235,7 +35264,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      const url = event.targetInfo.url;
      const worker = new Worker(this._page, url);
      this._page.addWorker(event.sessionId, worker);
-@@ -814,33 +931,56 @@
+@@ -814,33 +944,56 @@
      session.once('Runtime.executionContextCreated', async event => {
        worker.createExecutionContext(new CRExecutionContext(session, event.context));
      });
@@ -35302,7 +35331,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._workerSessions.delete(sessionId);
      this._crPage._networkManager.removeSession(workerSession);
      workerSession.dispose();
-@@ -850,8 +990,7 @@
+@@ -850,8 +1003,7 @@
  
    _onDetachedFromTarget(parentSession: CRSession, event: Protocol.Target.detachedFromTargetPayload) {
      // This might be a worker...
@@ -35312,7 +35341,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  
      // ... or an oopif.
      const childFrameSession = this._crPage._sessions.get(event.targetId!);
-@@ -871,13 +1010,15 @@
+@@ -871,13 +1023,15 @@
      // In this case we don't know whether this is a remote frame detach,
      // or just a remote -> local transition. In the latter case, frameAttached
      // is already inflight, so let's make a safe roundtrip to ensure it arrives.
@@ -35335,7 +35364,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    _onWindowOpen(event: Protocol.Page.windowOpenPayload) {
-@@ -902,35 +1043,66 @@
+@@ -902,35 +1056,66 @@
        return;
      }
      const context = this._contextIdToContext.get(event.executionContextId);
@@ -35411,7 +35440,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    _onDialogClosed() {
-@@ -953,8 +1125,7 @@
+@@ -953,8 +1138,7 @@
  
    _onLogEntryAdded(event: Protocol.Log.entryAddedPayload) {
      const { level, text, args, source, url, lineNumber } = event.entry;
@@ -35421,7 +35450,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      if (source !== 'worker') {
        const location: types.ConsoleMessageLocation = {
          url: url || '',
-@@ -966,11 +1137,9 @@
+@@ -966,11 +1150,9 @@
    }
  
    async _onFileChooserOpened(event: Protocol.Page.fileChooserOpenedPayload) {
@@ -35435,7 +35464,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      let handle;
      try {
        const utilityContext = await frame.utilityContext();
-@@ -992,30 +1161,29 @@
+@@ -992,30 +1174,29 @@
  
    _onScreencastFrame(payload: Protocol.Page.screencastFramePayload) {
      const buffer = Buffer.from(payload.data, 'base64');
@@ -35479,7 +35508,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      const viewportSize = emulatedSize.viewport;
      const screenSize = emulatedSize.screen;
      const isLandscape = screenSize.width > screenSize.height;
-@@ -1026,25 +1194,23 @@
+@@ -1026,25 +1207,23 @@
        screenWidth: screenSize.width,
        screenHeight: screenSize.height,
        deviceScaleFactor: options.deviceScaleFactor || 1,
@@ -35515,7 +35544,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          if (this._crPage._browserContext.isPersistentContext()) {
            // FIXME: Chrome bug: OOPIF router is confused when hit target is
            // outside browser window.
-@@ -1052,10 +1218,12 @@
+@@ -1052,10 +1231,12 @@
            insets.height += 46;
          }
        }
@@ -35532,7 +35561,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
      // Make sure that the viewport emulationis set after the embedder window resize.
      promises.push(this._client.send('Emulation.setDeviceMetricsOverride', metricsOverride));
-@@ -1065,7 +1233,7 @@
+@@ -1065,7 +1246,7 @@
  
    async windowBounds(): Promise<WindowBounds> {
      const { bounds } = await this._client.send('Browser.getWindowBounds', {
@@ -35541,7 +35570,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
      return bounds;
    }
-@@ -1073,7 +1241,7 @@
+@@ -1073,7 +1254,7 @@
    async setWindowBounds(bounds: WindowBounds) {
      return await this._client.send('Browser.setWindowBounds', {
        windowId: this._windowId!,
@@ -35550,7 +35579,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
    }
  
-@@ -1110,14 +1278,17 @@
+@@ -1110,14 +1291,17 @@
  
    async _updateFileChooserInterception(initial: boolean) {
      const enabled = this._page.fileChooserIntercepted();
@@ -35571,7 +35600,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._initScriptIds.set(initScript, identifier);
    }
  
-@@ -1125,11 +1296,14 @@
+@@ -1125,11 +1309,14 @@
      const ids: string[] = [];
      for (const script of initScripts) {
        const id = this._initScriptIds.get(script);
@@ -35589,7 +35618,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async exposePlaywrightBinding() {
-@@ -1138,10 +1312,9 @@
+@@ -1138,10 +1325,9 @@
  
    async _getContentFrame(handle: dom.ElementHandle): Promise<frames.Frame | null> {
      const nodeInfo = await this._client.send('DOM.describeNode', {
@@ -35602,7 +35631,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      return this._page.frameManager.frame(nodeInfo.node.frameId);
    }
  
-@@ -1149,97 +1322,122 @@
+@@ -1149,97 +1335,122 @@
      // document.documentElement has frameId of the owner frame.
      const documentElement = await handle.evaluateHandle(node => {
        const doc = node as Document;
@@ -35765,7 +35794,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  }
  
  async function emulateLocale(session: CRSession, locale: string) {
-@@ -1249,8 +1447,7 @@
+@@ -1249,8 +1460,7 @@
      // All pages in the same renderer share locale. All such pages belong to the same
      // context and if locale is overridden for one of them its value is the same as
      // we are trying to set so it's not a problem.
@@ -35775,7 +35804,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      throw exception;
    }
  }
-@@ -1259,10 +1456,8 @@
+@@ -1259,10 +1469,8 @@
    try {
      await session.send('Emulation.setTimezoneOverride', { timezoneId: timezoneId });
    } catch (exception) {
@@ -35788,7 +35817,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      throw exception;
    }
  }
-@@ -1270,8 +1465,7 @@
+@@ -1270,8 +1478,7 @@
  // Chromium reference: https://source.chromium.org/chromium/chromium/src/+/main:components/embedder_support/user_agent_utils.cc;l=434;drc=70a6711e08e9f9e0d8e4c48e9ba5cab62eb010c2
  export function calculateUserAgentMetadata(options: types.BrowserContextOptions) {
    const ua = options.userAgent;
@@ -35798,7 +35827,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    const metadata: Protocol.Emulation.UserAgentMetadata = {
      mobile: !!options.isMobile,
      model: '',
-@@ -1299,15 +1493,13 @@
+@@ -1299,15 +1506,13 @@
    } else if (macOSMatch) {
      metadata.platform = 'macOS';
      metadata.platformVersion = macOSMatch[1];
@@ -43892,9 +43921,12 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    getProperties(object: JSHandle): Promise<Map<string, JSHandle>> {
-@@ -112,14 +142,27 @@
+@@ -110,16 +140,29 @@
+         ${globalsSnapshot}
+         const module = {};
          ${rawUtilityScriptSource.source}
-         return new (module.exports.UtilityScript())(globalThis, ${isUnderTest()});
+-        return new (module.exports.UtilityScript())(globalThis, ${isUnderTest()});
++        return new (module.exports.UtilityScript())(this, ${isUnderTest()});
        })();`;
 -      this._utilityScriptPromise = this.raceAgainstContextDestroyed(this.delegate.rawEvaluateHandle(this, source))
 -          .then(handle => {
@@ -48311,16 +48343,17 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        };
        for (const { url, content, contentType } of data.resourceOverrides) {
          if (typeof content === 'string') {
-@@ -160,23 +156,38 @@
+@@ -160,23 +156,39 @@
  
    private _onPage(page: Page) {
      // Annotate frame hierarchy so that snapshots could include frame ids.
 -    for (const frame of page.frames())
 -      this._annotateFrameHierarchy(frame);
 +    for (const frame of page.frames()) this._annotateFrameHierarchy(frame);
++    for (const frame of page.frames()) this._injectSnapshotStreamer(frame);
 +    this._eventListeners.push(
 +      eventsHelper.addEventListener(page, Page.Events.InternalFrameNavigatedToNewDocument, (frame: Frame) =>
-+        this._onFrameNavigated(frame),
++        this._injectSnapshotStreamer(frame),
 +      ),
 +    );
    }
@@ -48349,7 +48382,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +
 +  _initScriptSource: string | undefined;
 +
-+  async _onFrameNavigated(frame: Frame) {
++  async _injectSnapshotStreamer(frame: Frame) {
 +    if (!this._initScriptSource) return;
 +    try {
 +      await frame.nonStallingEvaluateInExistingContext(this._initScriptSource, 'utility');
