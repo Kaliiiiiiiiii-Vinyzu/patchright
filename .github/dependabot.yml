@@ -1,4 +1,4 @@
-# Dependabot: one weekly PR that updates the SHA-pinned actions in .github/workflows (new releases wait 7 days).
+# Dependabot: one weekly PR each for the SHA-pinned actions in .github/workflows and the npm dependencies (new releases wait 7 days).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,5 +9,16 @@ updates:
       default-days: 7
     groups:
       github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
         patterns:
           - "*"

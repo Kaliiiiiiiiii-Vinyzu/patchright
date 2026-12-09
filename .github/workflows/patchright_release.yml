@@ -482,7 +482,7 @@ jobs:
 
       - name: Publish Patchright-Core Package
         run: |
-          tarball=$(ls dist/patchright-core-[0-9]*.tgz)
+          tarball=$(ls ./dist/patchright-core-[0-9]*.tgz)
           package_name=$(tar -xzOf "$tarball" package/package.json | jq -r .name)
           package_version=$(tar -xzOf "$tarball" package/package.json | jq -r .version)
 
@@ -494,7 +494,7 @@ jobs:
 
       - name: Publish Patchright Package
         run: |
-          tarball=$(ls dist/patchright-[0-9]*.tgz)
+          tarball=$(ls ./dist/patchright-[0-9]*.tgz)
           package_name=$(tar -xzOf "$tarball" package/package.json | jq -r .name)
           package_version=$(tar -xzOf "$tarball" package/package.json | jq -r .version)
 
