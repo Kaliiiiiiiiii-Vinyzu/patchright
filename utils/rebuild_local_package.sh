@@ -18,7 +18,7 @@ PLAYWRIGHT_VERSION="v${PLAYWRIGHT_VERSION#v}"
 echo "Using Playwright $PLAYWRIGHT_VERSION"
 
 if [ ! -d playwright/.git ]; then
-  git clone https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION" playwright
+  git clone --depth 1 https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION" playwright
 else
   git -C playwright reset --hard
   git -C playwright clean -fd
@@ -26,11 +26,14 @@ else
   git -C playwright checkout "$PLAYWRIGHT_VERSION"
 fi
 
-npm ci
-(
-  cd playwright
-  npm ci
-)
+# Reinstall only when the lockfile changed since the last install, npm writes node_modules/.package-lock.json.
+install_dependencies() {
+  if [ "$1/package-lock.json" -nt "$1/node_modules/.package-lock.json" ]; then
+    (cd "$1" && npm ci)
+  fi
+}
+install_dependencies .
+install_dependencies playwright
 
 git -C . submodule update --init --recursive patchright-nodejs
 npm run patch
