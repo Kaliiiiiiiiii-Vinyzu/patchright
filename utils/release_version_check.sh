@@ -4,14 +4,12 @@ set -euo pipefail
 # Function to get the latest release version from a GitHub repository
 get_latest_release() {
   local repo=$1
-  local response
-  if ! response=$(curl --fail --silent --show-error "https://api.github.com/repos/$repo/releases/latest"); then
+  local version
+  if ! version=$(gh api "repos/$repo/releases/latest" --jq .tag_name); then
     echo "Failed to fetch latest release for $repo" >&2
     echo "v0.0.0"
     return 0
   fi
-  local version
-  version=$(printf '%s\n' "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/' || true)
 
   # Check if version is empty (meaning no releases found)
   if [ -z "$version" ]; then
@@ -34,7 +32,7 @@ tag_exists_in_releases() {
   local tag=$2
   local response
 
-  if ! response=$(curl --fail --silent --show-error "https://api.github.com/repos/$repo/releases?per_page=100"); then
+  if ! response=$(gh api "repos/$repo/releases?per_page=100" --jq '.[].tag_name'); then
     echo "Failed to fetch releases for $repo" >&2
     return 2
   fi
@@ -46,7 +44,7 @@ tag_exists_in_releases() {
     if [ "$normalized_release_tag" = "$normalized_tag" ]; then
       return 0
     fi
-  done < <(printf '%s\n' "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/' || true)
+  done <<< "$response"
 
   return 1
 }

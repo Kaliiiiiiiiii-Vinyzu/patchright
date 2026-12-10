@@ -47,6 +47,8 @@ jobs:
 
       - name: Check Release Version
         id: version_check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x utils/release_version_check.sh
           utils/release_version_check.sh

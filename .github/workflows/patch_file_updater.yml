@@ -34,11 +34,18 @@ jobs:
       - name: Install NPM Dependencies
         run: npm ci
 
+      # Separate from the install, so the token is never visible to npm install scripts.
+      - name: Resolve Playwright Version
+        id: playwright
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "version=$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)" >> "$GITHUB_OUTPUT"
+
       - name: Install Playwright Driver
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: |
-          response=$(curl --silent "https://api.github.com/repos/microsoft/playwright/releases/latest")
-          version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-          git clone https://github.com/microsoft/playwright --branch "$version"
+          git clone https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
           cd playwright
           npm ci
 

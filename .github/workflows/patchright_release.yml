@@ -42,14 +42,14 @@ jobs:
       - name: Check Release Version
         id: version_check
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_PATCHRIGHT_RELEASE: ${{ github.event.inputs.patchright_release }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then
             raw_version="$INPUT_VERSION"
             normalized_version="v${raw_version#v}"
-            response=$(curl --silent "https://api.github.com/repos/${REPO}/releases/latest")
-            previous_playwright_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+            previous_playwright_version=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
             echo "proceed=true" >>$GITHUB_OUTPUT
             echo "playwright_version=${normalized_version}" >>$GITHUB_OUTPUT
             echo "previous_playwright_version=${previous_playwright_version:-v0.0.0}" >>$GITHUB_OUTPUT
@@ -57,11 +57,8 @@ jobs:
           elif [ -n "$INPUT_PATCHRIGHT_RELEASE" ]; then
             raw_patchright_release="$INPUT_PATCHRIGHT_RELEASE"
             normalized_patchright_release="${raw_patchright_release#v}"
-            response=$(curl --silent "https://api.github.com/repos/microsoft/playwright/releases/latest")
-            playwright_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-
-            response=$(curl --silent "https://api.github.com/repos/${REPO}/releases/latest")
-            previous_playwright_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+            playwright_version=$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)
+            previous_playwright_version=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
 
             echo "proceed=true" >>$GITHUB_OUTPUT
             echo "playwright_version=${playwright_version}" >>$GITHUB_OUTPUT
