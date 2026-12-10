@@ -12,14 +12,11 @@ type Fixme = string | { reason: string; condition: (test: string) => string };
 
 const CONSOLE = "Console CDP domain is disabled in Patchright, so console events/messages are not reliably available.";
 const WEB_ERROR = "Console CDP domain is disabled in Patchright, so PageError/WebError semantics differ from upstream.";
-const BINDINGS =
-	"Patchright installs exposed bindings once it discovers an execution context, so init scripts at document start cannot call them.";
-const WEBSOCKET_ROUTES = "WebsocketRoutes do not work in Patchright.";
+const WEBSOCKET_ROUTES =
+	"Patchright does not support WebSocket routes, CDP cannot intercept WebSockets and the upstream main world WebSocket mock is detectable.";
 const CARET = "Patchright does not hide the caret by default, hiding it writes to the style attribute of inputs.";
 const STORAGE_PARTITIONING =
 	"Patchright keeps third-party storage partitioning enabled like regular Chrome, so third-party frames do not see unpartitioned storage state.";
-const PREVIEW =
-	"Patchright builds the preview of main world handles in the utility world, so it arrives a few round trips later.";
 const UPSTREAM_FAIL = "Upstream expected-fail now passes in Patchright; keep suite deterministic.";
 
 // Upstream disables the back/forward cache, popup blocking and component extensions with launch switches Patchright removes.
@@ -32,7 +29,7 @@ const BFCACHE = headedOrChrome(
 	"Patchright keeps the back/forward cache, a restored page has no navigation response and sends no requests.",
 );
 const COMPONENT_EXTENSIONS = headedOrChrome(
-	"Patchright keeps Chromium's component extensions, so their service workers and targets are reported too.",
+	"Patchright keeps Chromium's component extensions, so a raw CDP session sees their service worker targets.",
 );
 const POPUP_BLOCKING = headedOrChrome("Patchright keeps popup blocking, so a popup the page opens on load is blocked.");
 
@@ -41,28 +38,37 @@ const FIXMES: [Fixme, string[]][] = [
 	// Console domain disabled
 	// prettier-ignore
 	[CONSOLE, [
-		"BC-032", "BC-033", "BC-034", "BC-035", "BC-036", "CL-017", "CL-081", "CR-025", "CR-026", "CR-043", "DV-019", "EE-001", "EE-002",
-		"EE-003", "FC-026", "GE-008", "IN-042", "IS-011", "JH-020", "LC-010", "NA-073", "NA-085", "OO-024", "PA-016", "RO-157", "RO-158",
-		"RO-159", "SS-061", "SS-062", "SS-063", "TR-039", "TR-040", "TR-041", "TZ-006", "WA-024", "WA-025", "WO-029",
+		"BC-032", "BC-033", "BC-034", "BC-035", "BC-036", "CL-017", "CL-081", "CR-025", "CR-026", "CR-040", "CR-043", "DV-019", "EE-001",
+		"EE-002", "EE-003", "FC-026", "GE-008", "IN-042", "IS-011", "JH-020", "LC-010", "NA-073", "NA-085", "OO-024", "PA-016", "RO-157",
+		"RO-158", "RO-159", "SS-061", "SS-062", "SS-063", "TR-039", "TR-040", "TR-041", "TV-014", "TV-015", "TV-016", "TV-017", "TV-018",
+		"TV-090", "TV-091", "TZ-006", "WA-024", "WA-025", "WO-029",
 	]],
 	[WEB_ERROR, ["BC-043", "BC-044"]],
 
-	// Init script timing
-	[BINDINGS, ["EF-007", "EF-026", "PO-025"]],
-
 	// https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/issues/31
-	[WEBSOCKET_ROUTES, ["BC-082", "BT-046", "BT-048", "HA-109", "HA-110", "HA-111"]],
+	// prettier-ignore
+	[WEBSOCKET_ROUTES, [
+		"BC-082", "HA-109", "HA-110", "HA-111", "WS-023", "WS-024", "WS-025", "WS-026", "WS-027", "WS-028", "WS-029", "WS-030",
+		"WS-031", "WS-032", "WS-033", "WS-034", "WS-035", "WS-036", "WS-037", "WS-038", "WS-039", "WS-040",
+	]],
+	// These tests also run without any WebSocket route ("no-mock"), which works.
+	[
+		{ reason: WEBSOCKET_ROUTES, condition: test => `!${test}.info().titlePath.includes("no-mock")` },
+		["WS-015", "WS-016", "WS-017", "WS-018", "WS-019", "WS-020", "WS-021", "WS-022"],
+	],
 
 	// Patchright behaviour
 	["Patchright intentionally disables automation fingerprinting.", ["PA-018"]],
 	["Patchright removes sourceURL-style script wrapping for stealth, so stack source paths differ.", ["AT-008"]],
 	[CARET, ["SS-002", "SS-004"]],
 	[STORAGE_PARTITIONING, ["ST-014", "ST-015"]],
-	[PREVIEW, ["EH-024", "LO-057"]],
 	[BFCACHE, ["HA-081", "HA-082", "NA-071", "NA-074", "RO-163"]],
-	[COMPONENT_EXTENSIONS, ["CD-011", "CR-005", "CR-035", "CR-036", "CR-037", "CR-038", "CR-039", "CR-040", "CR-041"]],
+	[COMPONENT_EXTENSIONS, ["CR-035"]],
 	[POPUP_BLOCKING, ["BC-069"]],
-	["Patchright tracing export can hang while a WebSocket keeps streaming frames.", ["TR-042"]],
+	[
+		"Patchright does not intercept CSSOM methods, so snapshots serialize style elements from their CSS rules instead of their source text.",
+		["TV-042"],
+	],
 
 	// Environment
 	[UPSTREAM_FAIL, ["NE-112", "NE-113"]],
@@ -86,19 +92,10 @@ const FIXME_FILES: Record<string, Fixme> = {
 	"tests/page/page-event-console.spec.ts": CONSOLE,
 	"tests/page/page-event-pageerror.spec.ts": WEB_ERROR,
 	"tests/page/workers.spec.ts": CONSOLE,
-	"tests/library/route-web-socket.spec.ts": WEBSOCKET_ROUTES,
-	"tests/library/trace-viewer.spec.ts": "I just gave up at this point. Im sorry.",
 };
 
 // Upstream tests that only need a small rewrite for Patchright, as [from, to] replacements.
 const WORKAROUNDS: Record<string, [from: string, to: string][]> = {
-	// Exposed bindings might not be available at document start yet, so set temp without throwing first.
-	"tests/library/browsercontext-add-init-script.spec.ts": [
-		[
-			"  await context.addInitScript(() => {\n    (window as any)['woof']('hey');\n    (window as any)['temp'] = 123;\n  });",
-			"  await context.addInitScript(() => {\n    const retry = () => {\n      const fn = (window as any)['woof'];\n      if (typeof fn === 'function') fn('hey');\n      else setTimeout(retry, 0);\n    };\n    retry();\n    (window as any)['temp'] = 123;\n  });",
-		],
-	],
 	// Console messages are missing, so the tests read their results from the page instead.
 	"tests/library/page-clock.spec.ts": [
 		[
@@ -134,16 +131,20 @@ const WORKAROUNDS: Record<string, [from: string, to: string][]> = {
 	"tests/page/page-request-fulfill.spec.ts": [
 		["  it.fail(browserName === 'chromium', 'Set-Cookie is missing in response after interception');\n", ""],
 	],
-	// Init scripts reach a popup once its target resumes, after window.open() already returned the in-process window.
+	// User init scripts reach a popup once its target resumes, after window.open() already returned the in-process window.
 	"tests/library/popup.spec.ts": [
 		[
 			"  const injected = await page.evaluate(() => {\n    const win = window.open('about:blank');\n    return win['injected'];\n  }, undefined, { isolatedContext: false });",
 			"  const injected = await page.evaluate(async url => {\n    const win = window.open(url);\n    await new Promise(f => win.onload = f);\n    return win['injected'];\n  }, server.EMPTY_PAGE, { isolatedContext: false });",
 		],
+	],
+	// The trace records the inserted isolatedContext option as an evaluate param.
+	"tests/library/trace-viewer.spec.ts": [
 		[
-			"  await Promise.all([\n    page.waitForEvent('popup'),\n    page.evaluate(async () => {\n      const win = window.open('about:blank');\n      win['add'](9, 4);\n      win.close();\n    }, undefined, { isolatedContext: false }),\n  ]);",
-			"  const [popup] = await Promise.all([\n    page.waitForEvent('popup'),\n    page.evaluate(url => window.open(url), server.EMPTY_PAGE, { isolatedContext: false }),\n  ]);\n  await popup.waitForLoadState();\n  await Promise.all([\n    popup.waitForEvent('close'),\n    popup.evaluate(() => { window['add'](9, 4); window.close(); }, undefined, { isolatedContext: false }),\n  ]);",
+			'    \'arg:{"a":"paramA","b":4}\',\n    \'value:"return paramA"\'',
+			'    \'arg:{"a":"paramA","b":4}\',\n    \'isolatedContext:false\',\n    \'value:"return paramA"\'',
 		],
+		["    'arg:null',\n    'value:2'", "    'arg:null',\n    'isolatedContext:false',\n    'value:2'"],
 	],
 };
 

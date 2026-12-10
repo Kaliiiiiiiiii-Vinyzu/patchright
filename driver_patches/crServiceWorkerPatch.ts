@@ -36,7 +36,7 @@ export function patchCRServiceWorker(project: Project) {
 
 	if (crServiceWorkerConstructorBody.getText().includes('expression: "this"')) return;
 	crServiceWorkerConstructorBody.addStatements(`
-		session._sendMayFail("Runtime.evaluate", {
+		const createExecutionContext = () => session._sendMayFail("Runtime.evaluate", {
 			expression: "this",
 			serializationOptions: { serialization: "idOnly" }
 		}).then(globalThis => {
@@ -48,5 +48,8 @@ export function patchCRServiceWorker(project: Project) {
 				}
 			}
 		});
+		createExecutionContext();
+		// A restarted worker has a new execution context, which is not reported without Runtime.enable.
+		session.on("Inspector.targetReloadedAfterCrash", createExecutionContext);
 	`);
 }

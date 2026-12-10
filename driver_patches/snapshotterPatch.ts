@@ -46,6 +46,7 @@ export function patchSnapshotter(project: Project) {
 			this._onPage(page);
 		this._eventListeners = [
 			eventsHelper.addEventListener(this._context, BrowserContext.Events.Page, this._onPage.bind(this)),
+			eventsHelper.addEventListener(this._context, BrowserContext.Events.FrameAttached, frame => this._annotateFrameHierarchy(frame)),
 		];
 		await this._context.safeNonStallingEvaluateInAllFrames(this._initScriptSource, 'utility');
 	`);

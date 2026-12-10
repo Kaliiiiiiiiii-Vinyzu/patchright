@@ -30,4 +30,11 @@ export function patchJSHandleDispatcher(project: Project) {
 			.asKindOrThrow(SyntaxKind.ObjectLiteralExpression)
 			.addPropertyAssignment({ name: "userGesture", initializer: "params.isolatedContext === false" });
 	}
+
+	// -- evaluateExpressionHandle Method --
+	// Main world previews are built in the utility world, which takes a few round trips longer than upstream's single one.
+	// Wait for it, so the handle is returned with its preview instead of losing the race against the next call.
+	jsHandleDispatcherClass
+		.getMethodOrThrow("evaluateExpressionHandle")
+		.insertStatements(1, "if (params.isolatedContext === false)\n\tawait jsHandle.asElement()?._previewPromise;");
 }

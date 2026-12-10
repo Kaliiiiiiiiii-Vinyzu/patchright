@@ -384,9 +384,10 @@ export function patchFrames(project: Project) {
 					log = \`  locator resolved to \${injected.previewNode(element)}\`;
 				}
 				injected.checkDeprecatedSelectorUsage(info.parsed, elements);
-				return { log, success: !!element, element };
+				const rect = element?.getBoundingClientRect();
+				return { log, success: !!element, element, box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined };
 			}, { info: resolved.info, root: resolved.scope, callId: progress.metadata.id }));
-			const { log, success } = await progress.race(result.evaluate(r => ({ log: r.log, success: r.success })));
+			const { log, success, box } = await progress.race(result.evaluate(r => ({ log: r.log, success: r.success, box: r.box })));
 			if (log)
 				progress.log(log);
 			if (waitForFrameVisible && !resolved.frameVisible) {
@@ -402,7 +403,7 @@ export function patchFrames(project: Project) {
 			const element = await progress.race(result.evaluateHandle(r => r.element)) as dom.ElementHandle<Element>;
 			result.dispose();
 			try {
-				const result = await action(progress, element, undefined, resolved.frameVisible);
+				const result = await action(progress, element, box, resolved.frameVisible);
 				if (result === 'error:notconnected') {
 					progress.log('element was detached from the DOM, retrying');
 					return continuePolling;
