@@ -106,7 +106,7 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: ./.github/workflows/check_patch_impact.yml
+    uses: $/.github/workflows/check_patch_impact.yml
     with:
       old_version: ${{ needs.check-release-version.outputs.previous_playwright_version }}
       new_version: ${{ needs.check-release-version.outputs.playwright_version }}
@@ -116,7 +116,7 @@ jobs:
     name: Run Patchright Tests
     needs: check-release-version
     if: needs.check-release-version.outputs.proceed == 'true'
-    uses: ./.github/workflows/patchright_tests.yml
+    uses: $/.github/workflows/patchright_tests.yml
     with:
       playwright_version: ${{ needs.check-release-version.outputs.playwright_version }}
 
