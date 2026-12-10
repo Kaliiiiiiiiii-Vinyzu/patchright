@@ -47,6 +47,8 @@ jobs:
 
       - name: Check Release Version
         id: version_check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x utils/release_version_check.sh
           utils/release_version_check.sh
@@ -128,6 +130,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       # Download outside of the checkout, so the artifact cannot overwrite files like .git/config
       - name: Download Patch File
@@ -138,6 +141,7 @@ jobs:
 
       - name: Commit and Push Patch File
         env:
+          GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           mv "$RUNNER_TEMP/patchright.patch" patchright.patch
@@ -145,4 +149,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "[Patch-Comparison] Automatic Commit [skip ci]" patchright.patch
+          gh auth setup-git
           git push origin "HEAD:refs/heads/$HEAD_REF"

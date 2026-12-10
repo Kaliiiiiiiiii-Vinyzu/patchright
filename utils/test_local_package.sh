@@ -28,11 +28,11 @@ run_test() {
 echo "Running Page Tests..."
 (
   cd playwright
-  PWTEST_MODE=driver run_test npx playwright test --config=tests/library/playwright.config.ts --project=chromium-page --max-failures=0 --retries=3
+  PWTEST_MODE=driver run_test npx playwright test --config=tests/library/playwright.config.ts --project=chromium-page --max-failures=0 --retries=3 --workers=100% --fully-parallel
 )
 
 echo "Running Library Tests..."
 (
   cd playwright
-  PWTEST_MODE=driver run_test npx playwright test --config=tests/library/playwright.config.ts --project=chromium-library --max-failures=0 --retries=3
+  PWTEST_MODE=driver run_test npx playwright test --config=tests/library/playwright.config.ts --project=chromium-library --max-failures=0 --retries=3 --workers=100% --fully-parallel
 )

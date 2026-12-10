@@ -152,9 +152,10 @@ const EVALUATE_METHODS = new Set(["evaluate", "evaluateHandle", "evaluateAll", "
 const TEST_NAMES = new Set(["it", "test", "playwrightTest"]);
 
 // Only rewrites calls with an inline page function and known arguments, so the options always land in the right place.
-function insertIsolatedContext(call: CallExpression) {
+// Returns the position and text to insert.
+function isolatedContextInsertion(call: CallExpression): [number, string] | undefined {
 	const expression = call.getExpression();
-	if (!Node.isPropertyAccessExpression(expression) || !EVALUATE_METHODS.has(expression.getName())) return false;
+	if (!Node.isPropertyAccessExpression(expression) || !EVALUATE_METHODS.has(expression.getName())) return undefined;
 
 	// $eval and $$eval take the selector first, the page function, argument and options follow it.
 	const pageFunctionIndex = ["$eval", "$$eval"].includes(expression.getName()) ? 1 : 0;
@@ -162,29 +163,35 @@ function insertIsolatedContext(call: CallExpression) {
 	const args = call.getArguments();
 	const pageFunction = args[pageFunctionIndex];
 	const options = args[optionsIndex];
-	if (!pageFunction || args.length > optionsIndex + 1 || args.some(arg => Node.isSpreadElement(arg))) return false;
-	if (options && !Node.isObjectLiteralExpression(options)) return false;
+	if (!pageFunction || args.length > optionsIndex + 1 || args.some(arg => Node.isSpreadElement(arg))) return undefined;
+	if (options && !Node.isObjectLiteralExpression(options)) return undefined;
 	const isInlinePageFunction = Node.isArrowFunction(pageFunction) || Node.isFunctionExpression(pageFunction);
 	const isSourcePageFunction =
 		Node.isStringLiteral(pageFunction) ||
 		Node.isNoSubstitutionTemplateLiteral(pageFunction) ||
 		Node.isTemplateExpression(pageFunction);
-	if (!isInlinePageFunction && !isSourcePageFunction) return false;
+	if (!isInlinePageFunction && !isSourcePageFunction) return undefined;
 
 	if (options) {
-		options.addPropertyAssignment({ name: "isolatedContext", initializer: "false" });
-	} else {
-		if (args.length === pageFunctionIndex + 1) call.addArgument("undefined");
-		call.addArgument("{ isolatedContext: false }");
+		const lastProperty = options.getProperties().at(-1);
+		if (!lastProperty) return [options.getStart() + 1, " isolatedContext: false "];
+		return [lastProperty.getEnd(), ", isolatedContext: false"];
 	}
-	return true;
+	const missingArgument = args.length === pageFunctionIndex + 1 ? ", undefined" : "";
+	return [args[args.length - 1].getEnd(), `${missingArgument}, { isolatedContext: false }`];
 }
 
+// Inserts the text at once, as every ts-morph manipulation reparses the whole file.
 function insertIsolatedContexts(sourceFile: SourceFile) {
-	let insertions = 0;
-	for (const call of sourceFile.getDescendantsOfKind(SyntaxKind.CallExpression))
-		if (insertIsolatedContext(call)) insertions++;
-	return insertions;
+	const insertions = sourceFile
+		.getDescendantsOfKind(SyntaxKind.CallExpression)
+		.map(isolatedContextInsertion)
+		.filter(insertion => insertion !== undefined)
+		.sort(([a], [b]) => b - a);
+	let text = sourceFile.getFullText();
+	for (const [position, insertion] of insertions) text = text.slice(0, position) + insertion + text.slice(position);
+	if (insertions.length) sourceFile.replaceWithText(text);
+	return insertions.length;
 }
 
 // Returns the test base name of it(...), test.describe(...) and similar calls.
