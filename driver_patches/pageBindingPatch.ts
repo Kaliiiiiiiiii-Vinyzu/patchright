@@ -34,10 +34,10 @@ export function patchPageBinding(project: Project) {
 		function addPageBinding(bindingName: string, needsHandle: boolean, utilityScriptSerializersFactory: typeof source) {
 			const { serializeAsCallArgument } = utilityScriptSerializersFactory;
 			// eslint-disable-next-line no-restricted-globals
-			const binding = (globalThis as any)[bindingName];
-			if (!binding || binding.toString().startsWith("(...args) => {")) return
-			// eslint-disable-next-line no-restricted-globals
-			(globalThis as any)[bindingName] = (...args: any[]) => {
+			let binding = (globalThis as any)[bindingName];
+			if (binding?.toString().startsWith("(...args) => {")) return
+			const pendingPayloads: string[] = [];
+			const wrapper = (...args: any[]) => {
 			// eslint-disable-next-line no-restricted-globals
 				const me = (globalThis as any)[bindingName];
 				if (needsHandle && args.slice(1).some(arg => arg !== undefined))
@@ -68,10 +68,38 @@ export function patchPageBinding(project: Project) {
 					}
 					payload = { name: bindingName, seq, serializedArgs };
 				}
-				binding(JSON.stringify(payload));
+				if (binding)
+					binding(JSON.stringify(payload));
+				else
+					pendingPayloads.push(JSON.stringify(payload));
 				return promise;
 			};
+			if (binding) {
+				// eslint-disable-next-line no-restricted-globals
+				(globalThis as any)[bindingName] = wrapper;
+				return;
+			}
+			const defineProperty = Object.defineProperty;
 			// eslint-disable-next-line no-restricted-globals
+			const global = globalThis;
+			const flushPendingPayloads = async () => {
+				// Chrome only accepts calls to the raw binding once its assignment returned.
+				await undefined;
+				for (let i = 0; i < pendingPayloads.length; i++)
+					binding(pendingPayloads[i]);
+				pendingPayloads.length = 0;
+			};
+			defineProperty(global, bindingName, {
+				configurable: true,
+				enumerable: true,
+				get: () => wrapper,
+				set: (rawBinding: unknown) => {
+					if (typeof rawBinding !== "function") return;
+					binding = rawBinding;
+					defineProperty(global, bindingName, { __proto__: null, value: wrapper, writable: true, enumerable: true, configurable: true });
+					flushPendingPayloads();
+				},
+			});
 		}
 
 		export function takeBindingHandle(arg: { name: string, seq: number }) {

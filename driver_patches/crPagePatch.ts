@@ -199,8 +199,9 @@ export function patchCRPage(project: Project) {
 		if (this._isMainFrame() && !this._crPage._browserContext._options.focusControl)
 			promises.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
 	`);
-	// Install binding wrappers before dependent init scripts, right after the target resumes.
+	// Register init scripts right after the target resumes.
 	// Without Runtime.enable, Chrome runs scripts registered on a paused about:blank popup twice.
+	// Binding wrappers ignore a second run, so they are registered before resuming to reach a synchronously opened popup.
 	assertDefined(
 		initializeFrameSessionMethodBody
 			.getDescendantsOfKind(SyntaxKind.ForOfStatement)
@@ -217,10 +218,17 @@ export function patchCRPage(project: Project) {
 		resumeStatement.getChildIndex() + 1,
 		`
 		if (!this._page.isStorageStatePage) {
-			for (const binding of this._crPage._page.allBindings())
-				promises.push(this._initBinding(binding));
 			for (const initScript of [...this._crPage._browserContext.initScripts, ...this._crPage._page.initScripts])
 				promises.push(this._evaluateOnNewDocument(initScript, 'main', true));
+		}
+	`,
+	);
+	initializeFrameSessionMethodBody.insertStatements(
+		resumeStatement.getChildIndex(),
+		`
+		if (!this._page.isStorageStatePage) {
+			for (const binding of this._crPage._page.allBindings())
+				promises.push(this._initBinding(binding));
 		}
 	`,
 	);

@@ -11,6 +11,16 @@ export function patchDom(project: Project) {
 	// ------- ElementHandle Class -------
 	const elementHandleClass = domSourceFile.getClassOrThrow("ElementHandle");
 
+	// -- constructor --
+	// Keep the preview promise, so dispatchers can wait for the preview before returning the handle.
+	elementHandleClass.addProperty({ name: "_previewPromise", type: "Promise<void>" });
+	assertDefined(
+		elementHandleClass
+			.getConstructors()[0]
+			.getStatements()
+			.find(statement => statement.getText().startsWith("this._initializePreview()")),
+	).replaceWithText("this._previewPromise = this._initializePreview().catch(e => {});");
+
 	// -- _initializePreview Method --
 	// Build the preview in the utility world, so main world handles don't run the injected script in the page.
 	elementHandleClass.getMethodOrThrow("_initializePreview").setBodyText(`

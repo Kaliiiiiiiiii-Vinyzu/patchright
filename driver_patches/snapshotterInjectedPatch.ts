@@ -25,6 +25,7 @@ export function patchSnapshotterInjected(project: Project) {
 		"this._interceptNativeMethod",
 		"this._interceptNativeGetter",
 		"this._interceptNativeAsyncMethod",
+		"this._interceptNativeSetter",
 	];
 	streamerClass
 		.getConstructors()[0]
@@ -42,6 +43,7 @@ export function patchSnapshotterInjected(project: Project) {
 	streamerClass.getMethodOrThrow("_interceptNativeMethod").remove();
 	streamerClass.getMethodOrThrow("_interceptNativeAsyncMethod").remove();
 	streamerClass.getMethodOrThrow("_interceptNativeGetter").remove();
+	streamerClass.getMethodOrThrow("_interceptNativeSetter").remove();
 	streamerClass.getMethodOrThrow("_invalidateStyleSheet").remove();
 
 	// -- markTargetElements Method --
@@ -101,6 +103,8 @@ export function patchSnapshotterInjected(project: Project) {
 	const getSheetTextMethod = streamerClass.getMethodOrThrow("_getSheetText");
 	// direct read without _readingStyleSheet guard
 	getSheetTextMethod.setBodyText(`
+		if (sheet.disabled)
+			return '';
 		const rules: string[] = [];
 		for (const rule of sheet.cssRules)
 			rules.push(rule.cssText);
@@ -109,6 +113,16 @@ export function patchSnapshotterInjected(project: Project) {
 
 	// -- captureSnapshot Method --
 	const captureMethod = streamerClass.getMethodOrThrow("captureSnapshot");
+	// The utility world has no customElements registry. Defined custom elements match :defined there and,
+	// unlike reserved names such as font-face or annotation-xml, are plain HTMLElements.
+	const customElementsCondition = assertDefined(
+		captureMethod
+			.getDescendantsOfKind(SyntaxKind.BinaryExpression)
+			.find(b => b.getRight().getText() === "window.customElements?.get(element.localName)"),
+	);
+	customElementsCondition.replaceWithText(
+		`${customElementsCondition.getLeft().getText()} && element.matches(':defined') && Object.getPrototypeOf(element) === HTMLElement.prototype`,
+	);
 	// iterate document.styleSheets instead of _modifiedStyleSheets
 	const forOfStatement = assertDefined(
 		captureMethod.getStatements().find(s => s.getText().includes("this._modifiedStyleSheets")),

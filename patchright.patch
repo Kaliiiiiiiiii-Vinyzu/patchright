@@ -5991,7 +5991,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      const session = this._session.createChildSession(sessionId);
      if (!targetInfo.browserContextId) {
        // A terminated shared worker that another client is still attached to is reported
-@@ -202,7 +201,9 @@
+@@ -202,15 +201,24 @@
  
      if (targetInfo.type === 'page' || treatOtherAsPage) {
        const opener = targetInfo.openerId ? this._crPages.get(targetInfo.openerId) || null : null;
@@ -6002,7 +6002,24 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        this._crPages.set(targetInfo.targetId, crPage);
        return;
      }
-@@ -240,11 +241,9 @@
+ 
+     if (targetInfo.type === 'service_worker') {
+       const serviceWorker = new CRServiceWorker(context, session, targetInfo.url);
+-      this._serviceWorkers.set(targetInfo.targetId, serviceWorker);
+-      context.emit(CRBrowserContext.CREvents.ServiceWorker, serviceWorker);
++      const reportServiceWorker = () => {
++        this._serviceWorkers.set(targetInfo.targetId, serviceWorker);
++        context.emit(CRBrowserContext.CREvents.ServiceWorker, serviceWorker);
++      };
++      if (!targetInfo.url.startsWith('chrome-extension://')) return reportServiceWorker();
++      this._isComponentExtensionWorker(session).then(
++        isComponentExtension => (isComponentExtension ? session.detach().catch(() => {}) : reportServiceWorker()),
++        () => serviceWorker.didClose(),
++      );
+       return;
+     }
+ 
+@@ -240,11 +248,9 @@
    }
  
    private _didDisconnect() {
@@ -6016,7 +6033,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._serviceWorkers.clear();
      this.didClose();
    }
-@@ -252,8 +251,7 @@
+@@ -252,8 +258,7 @@
    private _findOwningPage(frameId: string) {
      for (const crPage of this._crPages.values()) {
        const frame = crPage._page.frameManager.frame(frameId);
@@ -6026,7 +6043,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
      return null;
    }
-@@ -270,18 +268,14 @@
+@@ -270,18 +275,14 @@
  
      let originPage = page._page.initializedOrUndefined();
      // If it's a new window download, report it on the opener page.
@@ -6049,7 +6066,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async _closePage(crPage: CRPage) {
-@@ -292,28 +286,32 @@
+@@ -292,28 +293,32 @@
      return await this._connection.createBrowserSession();
    }
  
@@ -6094,7 +6111,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
    }
  
-@@ -321,7 +319,7 @@
+@@ -321,7 +326,7 @@
      assert(this._tracingClient, 'Tracing was not started.');
      const [event] = await Promise.all([
        new Promise(f => this._tracingClient!.once('Tracing.tracingComplete', f)),
@@ -6103,7 +6120,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      ]);
      const tracingPath = path.join(this.options.artifactsDir, createGuid() + '.crtrace');
      await saveProtocolStream(this._tracingClient, (event as any).stream!, tracingPath);
-@@ -336,8 +334,7 @@
+@@ -336,10 +341,21 @@
    }
  
    async _clientRootSession(): Promise<CDPSession> {
@@ -6112,8 +6129,22 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +    if (!this._clientRootSessionPromise) this._clientRootSessionPromise = this._connection.createBrowserSession();
      return this._clientRootSessionPromise;
    }
++
++  async _isComponentExtensionWorker(session: CRSession) {
++    // Extension APIs are only available once the worker script has loaded.
++    await new Promise(resolve => session.once('Inspector.workerScriptLoaded', resolve));
++    const { result } = await session.send('Runtime.evaluate', {
++      expression: 'chrome.management.getSelf().then(self => self.installType)',
++      awaitPromise: true,
++      returnByValue: true,
++    });
++    // Chromium reports its own component extensions with the "other" install type.
++    return result.value === 'other';
++  }
  }
-@@ -363,12 +360,14 @@
+ 
+ const CREvents = {
+@@ -363,12 +379,14 @@
      assert(!Array.from(this._browser._crPages.values()).some(page => page._browserContext === this));
      const promises: Promise<any>[] = [super.initialize()];
      if (this._browser.options.name !== 'clank' && this._options.acceptDownloads !== 'internal-browser-default') {
@@ -6134,7 +6165,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
      await Promise.all(promises);
    }
-@@ -382,38 +381,58 @@
+@@ -382,38 +400,58 @@
    }
  
    override async doCreateNewPage(): Promise<Page> {
@@ -6214,7 +6245,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        const copy: Protocol.Network.CookieParam = {
          name,
          value,
-@@ -423,7 +442,7 @@
+@@ -423,7 +461,7 @@
          expires,
          httpOnly,
          secure,
@@ -6223,7 +6254,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        };
        if (partitionKey) {
          copy.partitionKey = {
-@@ -437,7 +456,7 @@
+@@ -437,7 +475,7 @@
  
      await this._browser._session.send('Storage.setCookies', {
        cookies: network.rewriteCookies(cookies).map(toChromiumCookie),
@@ -6232,7 +6263,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
    }
  
-@@ -446,7 +465,10 @@
+@@ -446,7 +484,10 @@
    }
  
    async doGrantPermissions(origin: string, permissions: string[]) {
@@ -6244,7 +6275,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        ['geolocation', 'geolocation'],
        ['midi', 'midi'],
        ['notifications', 'notifications'],
-@@ -468,14 +490,19 @@
+@@ -468,14 +509,19 @@
        ['screen-wake-lock', 'wakeLockScreen'],
      ]);
  
@@ -6268,7 +6299,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      };
  
      try {
-@@ -495,15 +522,12 @@
+@@ -495,15 +541,12 @@
    async setGeolocation(geolocation?: types.Geolocation): Promise<void> {
      verifyGeolocation(geolocation);
      this._options.geolocation = geolocation;
@@ -6287,7 +6318,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async setUserAgent(userAgent: string | undefined): Promise<void> {
-@@ -515,35 +539,27 @@
+@@ -515,35 +558,27 @@
    }
  
    async doUpdateOffline(): Promise<void> {
@@ -6331,7 +6362,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    override async doUpdateDefaultViewport() {
-@@ -555,8 +571,7 @@
+@@ -555,8 +590,7 @@
    }
  
    override async doExposePlaywrightBinding() {
@@ -6341,7 +6372,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async doClose(reason: string | undefined): Promise<void | 'close-browser'> {
-@@ -577,8 +592,7 @@
+@@ -577,8 +611,7 @@
      await this._browser._session.send('Target.disposeBrowserContext', { browserContextId: this._browserContextId });
      this._browser._contexts.delete(this._browserContextId);
      for (const [targetId, serviceWorker] of this._browser._serviceWorkers) {
@@ -6351,7 +6382,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        // When closing a browser context, service workers are shutdown
        // asynchronously and we get detached from them later.
        // To avoid the wrong order of notifications, we manually fire
-@@ -589,8 +603,7 @@
+@@ -589,8 +622,7 @@
    }
  
    override async clearCache(): Promise<void> {
@@ -6361,7 +6392,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async cancelDownload(guid: string) {
-@@ -604,7 +617,9 @@
+@@ -604,7 +636,9 @@
    }
  
    serviceWorkers(): CRServiceWorker[] {
@@ -6372,7 +6403,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async newCDPSession(page: Page | Frame): Promise<CDPSession> {
-@@ -623,12 +638,21 @@
+@@ -623,12 +657,21 @@
      const rootSession = await this._browser._clientRootSession();
      return rootSession.attachToTarget(targetId);
    }
@@ -8211,7 +8242,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        try {
          const { windowId } = await this._client.send('Browser.getWindowForTarget');
          this._windowId = windowId;
-@@ -496,118 +594,110 @@
+@@ -496,118 +594,114 @@
      this._bufferedAttachedToTargetEvents = [];
  
      const promises: Promise<any>[] = [
@@ -8350,6 +8381,11 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        // and we do not stall while connecting to the browser.
        promises.push(this._client._sendMayFail('Inspector.enable'));
      }
++
++    if (!this._page.isStorageStatePage) {
++      for (const binding of this._crPage._page.allBindings()) promises.push(this._initBinding(binding));
++    }
++
      promises.push(this._client.send('Runtime.runIfWaitingForDebugger'));
 -    promises.push(this._firstNonInitialNavigationCommittedPromise);
 -    await Promise.all(promises);
@@ -8366,7 +8402,6 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 -        await new Promise(f => setTimeout(f, 250));
 -      }
 +    if (!this._page.isStorageStatePage) {
-+      for (const binding of this._crPage._page.allBindings()) promises.push(this._initBinding(binding));
 +      for (const initScript of [...this._crPage._browserContext.initScripts, ...this._crPage._page.initScripts])
 +        promises.push(this._evaluateOnNewDocument(initScript, 'main', true));
      }
@@ -8389,7 +8424,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      eventsHelper.removeEventListeners(this._eventListeners);
      this._crPage._networkManager.removeSession(this._client);
      this._crPage._sessions.delete(this._targetId);
-@@ -615,53 +705,56 @@
+@@ -615,53 +709,56 @@
    }
  
    async _navigate(frame: frames.Frame, url: string, referrer: string | undefined): Promise<frames.GotoResult> {
@@ -8470,7 +8505,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      return session && session !== this && !session._swappedIn;
    }
  
-@@ -672,8 +765,7 @@
+@@ -672,8 +769,7 @@
        frameSession._swappedIn = true;
        const frame = this._page.frameManager.frame(frameId);
        // Frame or even a whole subtree may be already gone, because some ancestor did navigate.
@@ -8480,7 +8515,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        return;
      }
      if (parentFrameId && !this._page.frameManager.frame(parentFrameId)) {
-@@ -686,26 +778,59 @@
+@@ -686,26 +782,59 @@
      this._page.frameManager.frameAttached(frameId, parentFrameId);
    }
  
@@ -8552,7 +8587,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._page.frameManager.frameCommittedSameDocumentNavigation(frameId, url);
    }
  
-@@ -721,8 +846,7 @@
+@@ -721,8 +850,7 @@
        // Page.frameDetached arrives before Target.attachedToTarget.
        // We should keep the frame in the tree, and it will be used for the new target.
        const frame = this._page.frameManager.frame(frameId);
@@ -8562,7 +8597,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        return;
      }
      // Just a regular frame detach.
-@@ -730,32 +854,40 @@
+@@ -730,32 +858,40 @@
    }
  
    _onExecutionContextCreated(contextPayload: Protocol.Runtime.ExecutionContextDescription) {
@@ -8616,7 +8651,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    _onAttachedToTarget(parentSession: CRSession, event: Protocol.Target.attachedToTargetPayload) {
-@@ -776,12 +908,10 @@
+@@ -776,12 +912,10 @@
          const parentFrame = this._page.frameManager.frame(event.targetInfo.parentFrameId) ?? this._page.mainFrame();
          frame = this._page.frameManager.frameAttached(targetId, parentFrame._id);
        }
@@ -8631,7 +8666,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        }
        const frameSession = new FrameSession(this._crPage, session, targetId, this);
        this._crPage._sessions.set(targetId, frameSession);
-@@ -806,7 +936,7 @@
+@@ -806,7 +940,7 @@
      this._initializeWorker(session, event);
    }
  
@@ -8640,7 +8675,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      const url = event.targetInfo.url;
      const worker = new Worker(this._page, url);
      this._page.addWorker(event.sessionId, worker);
-@@ -814,33 +944,56 @@
+@@ -814,33 +948,56 @@
      session.once('Runtime.executionContextCreated', async event => {
        worker.createExecutionContext(new CRExecutionContext(session, event.context));
      });
@@ -8707,7 +8742,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._workerSessions.delete(sessionId);
      this._crPage._networkManager.removeSession(workerSession);
      workerSession.dispose();
-@@ -850,8 +1003,7 @@
+@@ -850,8 +1007,7 @@
  
    _onDetachedFromTarget(parentSession: CRSession, event: Protocol.Target.detachedFromTargetPayload) {
      // This might be a worker...
@@ -8717,7 +8752,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  
      // ... or an oopif.
      const childFrameSession = this._crPage._sessions.get(event.targetId!);
-@@ -871,13 +1023,15 @@
+@@ -871,13 +1027,15 @@
      // In this case we don't know whether this is a remote frame detach,
      // or just a remote -> local transition. In the latter case, frameAttached
      // is already inflight, so let's make a safe roundtrip to ensure it arrives.
@@ -8740,7 +8775,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    _onWindowOpen(event: Protocol.Page.windowOpenPayload) {
-@@ -902,35 +1056,66 @@
+@@ -902,35 +1060,66 @@
        return;
      }
      const context = this._contextIdToContext.get(event.executionContextId);
@@ -8816,7 +8851,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    _onDialogClosed() {
-@@ -953,8 +1138,7 @@
+@@ -953,8 +1142,7 @@
  
    _onLogEntryAdded(event: Protocol.Log.entryAddedPayload) {
      const { level, text, args, source, url, lineNumber } = event.entry;
@@ -8826,7 +8861,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      if (source !== 'worker') {
        const location: types.ConsoleMessageLocation = {
          url: url || '',
-@@ -966,11 +1150,9 @@
+@@ -966,11 +1154,9 @@
    }
  
    async _onFileChooserOpened(event: Protocol.Page.fileChooserOpenedPayload) {
@@ -8840,7 +8875,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      let handle;
      try {
        const utilityContext = await frame.utilityContext();
-@@ -992,30 +1174,29 @@
+@@ -992,30 +1178,29 @@
  
    _onScreencastFrame(payload: Protocol.Page.screencastFramePayload) {
      const buffer = Buffer.from(payload.data, 'base64');
@@ -8884,7 +8919,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      const viewportSize = emulatedSize.viewport;
      const screenSize = emulatedSize.screen;
      const isLandscape = screenSize.width > screenSize.height;
-@@ -1026,25 +1207,23 @@
+@@ -1026,25 +1211,23 @@
        screenWidth: screenSize.width,
        screenHeight: screenSize.height,
        deviceScaleFactor: options.deviceScaleFactor || 1,
@@ -8920,7 +8955,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          if (this._crPage._browserContext.isPersistentContext()) {
            // FIXME: Chrome bug: OOPIF router is confused when hit target is
            // outside browser window.
-@@ -1052,10 +1231,12 @@
+@@ -1052,10 +1235,12 @@
            insets.height += 46;
          }
        }
@@ -8937,7 +8972,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
      // Make sure that the viewport emulationis set after the embedder window resize.
      promises.push(this._client.send('Emulation.setDeviceMetricsOverride', metricsOverride));
-@@ -1065,7 +1246,7 @@
+@@ -1065,7 +1250,7 @@
  
    async windowBounds(): Promise<WindowBounds> {
      const { bounds } = await this._client.send('Browser.getWindowBounds', {
@@ -8946,7 +8981,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
      return bounds;
    }
-@@ -1073,7 +1254,7 @@
+@@ -1073,7 +1258,7 @@
    async setWindowBounds(bounds: WindowBounds) {
      return await this._client.send('Browser.setWindowBounds', {
        windowId: this._windowId!,
@@ -8955,7 +8990,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
    }
  
-@@ -1110,14 +1291,17 @@
+@@ -1110,14 +1295,17 @@
  
    async _updateFileChooserInterception(initial: boolean) {
      const enabled = this._page.fileChooserIntercepted();
@@ -8976,7 +9011,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._initScriptIds.set(initScript, identifier);
    }
  
-@@ -1125,11 +1309,14 @@
+@@ -1125,11 +1313,14 @@
      const ids: string[] = [];
      for (const script of initScripts) {
        const id = this._initScriptIds.get(script);
@@ -8994,7 +9029,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async exposePlaywrightBinding() {
-@@ -1138,10 +1325,9 @@
+@@ -1138,10 +1329,9 @@
  
    async _getContentFrame(handle: dom.ElementHandle): Promise<frames.Frame | null> {
      const nodeInfo = await this._client.send('DOM.describeNode', {
@@ -9007,7 +9042,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      return this._page.frameManager.frame(nodeInfo.node.frameId);
    }
  
-@@ -1149,97 +1335,122 @@
+@@ -1149,97 +1339,122 @@
      // document.documentElement has frameId of the owner frame.
      const documentElement = await handle.evaluateHandle(node => {
        const doc = node as Document;
@@ -9170,7 +9205,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  }
  
  async function emulateLocale(session: CRSession, locale: string) {
-@@ -1249,8 +1460,7 @@
+@@ -1249,8 +1464,7 @@
      // All pages in the same renderer share locale. All such pages belong to the same
      // context and if locale is overridden for one of them its value is the same as
      // we are trying to set so it's not a problem.
@@ -9180,7 +9215,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      throw exception;
    }
  }
-@@ -1259,10 +1469,8 @@
+@@ -1259,10 +1473,8 @@
    try {
      await session.send('Emulation.setTimezoneOverride', { timezoneId: timezoneId });
    } catch (exception) {
@@ -9193,7 +9228,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      throw exception;
    }
  }
-@@ -1270,8 +1478,7 @@
+@@ -1270,8 +1482,7 @@
  // Chromium reference: https://source.chromium.org/chromium/chromium/src/+/main:components/embedder_support/user_agent_utils.cc;l=434;drc=70a6711e08e9f9e0d8e4c48e9ba5cab62eb010c2
  export function calculateUserAgentMetadata(options: types.BrowserContextOptions) {
    const ua = options.userAgent;
@@ -9203,7 +9238,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    const metadata: Protocol.Emulation.UserAgentMetadata = {
      mobile: !!options.isMobile,
      model: '',
-@@ -1299,15 +1506,13 @@
+@@ -1299,15 +1510,13 @@
    } else if (macOSMatch) {
      metadata.platform = 'macOS';
      metadata.platformVersion = macOSMatch[1];
@@ -9242,7 +9277,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      });
  
      if (this.browserContext._browser.majorVersion() >= 143)
-@@ -59,19 +57,39 @@
+@@ -59,19 +57,43 @@
      }
  
      session.on('Runtime.consoleAPICalled', event => {
@@ -9270,24 +9305,28 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        session._sendMayFail('Runtime.runIfWaitingForDebugger', {});
      });
 +
-+    session
-+      ._sendMayFail('Runtime.evaluate', {
-+        expression: 'this',
-+        serializationOptions: { serialization: 'idOnly' },
-+      })
-+      .then(globalThis => {
-+        if (globalThis && globalThis.result && globalThis.result.objectId) {
-+          var globalThisObjId = globalThis.result.objectId;
-+          var executionContextId = parseInt(globalThisObjId.split('.')[1], 10);
-+          if (!isNaN(executionContextId)) {
-+            this.createExecutionContext(new CRExecutionContext(session, { id: executionContextId }));
++    const createExecutionContext = () =>
++      session
++        ._sendMayFail('Runtime.evaluate', {
++          expression: 'this',
++          serializationOptions: { serialization: 'idOnly' },
++        })
++        .then(globalThis => {
++          if (globalThis && globalThis.result && globalThis.result.objectId) {
++            var globalThisObjId = globalThis.result.objectId;
++            var executionContextId = parseInt(globalThisObjId.split('.')[1], 10);
++            if (!isNaN(executionContextId)) {
++              this.createExecutionContext(new CRExecutionContext(session, { id: executionContextId }));
++            }
 +          }
-+        }
-+      });
++        });
++    createExecutionContext();
++    // A restarted worker has a new execution context, which is not reported without Runtime.enable.
++    session.on('Inspector.targetReloadedAfterCrash', createExecutionContext);
    }
  
    override didClose() {
-@@ -81,35 +99,37 @@
+@@ -81,35 +103,37 @@
    }
  
    async updateOffline(): Promise<void> {
@@ -9340,7 +9379,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      await this._networkManager?.setRequestInterception(this.needsRequestInterception()).catch(() => {});
    }
  
-@@ -131,8 +151,7 @@
+@@ -131,8 +155,7 @@
  
    requestStarted(request: network.Request, route?: network.RouteDelegate) {
      this.browserContext.emit(BrowserContext.Events.Request, request);
@@ -10820,7 +10859,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    _type_JSHandle = true;
  
    static fromJSHandle(scope: JSHandleDispatcherParentScope, handle: js.JSHandle): JSHandleDispatcher {
-@@ -42,34 +46,64 @@
+@@ -42,34 +46,65 @@
      jsHandle._setPreviewCallback(preview => this._dispatchEvent('previewUpdated', { preview }));
    }
  
@@ -10853,6 +10892,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +      parseArgument(params.arg),
 +      params.isolatedContext,
 +    );
++    if (params.isolatedContext === false) await jsHandle.asElement()?._previewPromise;
      // If "jsHandle" is an ElementHandle, it belongs to the same frame as "this".
      return { handle: ElementHandleDispatcher.fromJSOrElementHandle(this.parentScope() as FrameDispatcher, jsHandle) };
    }
@@ -10893,7 +10933,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      return { value: serializeResult(await this._object.jsonValue(progress)) };
    }
  
-@@ -82,7 +116,10 @@
+@@ -82,7 +117,10 @@
  // Generic channel parser converts guids to JSHandleDispatchers,
  // and this function takes care of converting them into underlying JSHandles.
  export function parseArgument(arg: channels.SerializedArgument): any {
@@ -11662,7 +11702,12 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
      return this._injectedScriptPromise;
    }
-@@ -144,32 +158,42 @@
+@@ -140,36 +154,46 @@
+     super(context, 'node', undefined, objectId);
+     this._page = context.frame._page;
+     this._frame = context.frame;
+-    this._initializePreview().catch(e => {});
++    this._previewPromise = this._initializePreview().catch(e => {});
    }
  
    async _initializePreview() {
@@ -12935,7 +12980,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          if (style === 'transformed') {
            // We cannot translate coordinates when iframe has any transform applied.
            // The best we can do right now is to skip the hitPoint check,
-@@ -976,23 +1240,22 @@
+@@ -976,23 +1240,24 @@
          const element = data[i - 1].frameElement!;
          const point = data[i].pointInFrame;
          // Hit target in the parent frame should hit the child frame element.
@@ -12958,6 +13003,8 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +      for (const frameElement of temporaryFrameElements) frameElement.dispose();
      }
    }
++
++  _previewPromise: Promise<void>;
  }
  
  export function throwRetargetableDOMError<T>(result: T | 'error:notconnected'): T {
@@ -12967,7 +13014,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    return result;
  }
  
-@@ -1006,8 +1269,8 @@
+@@ -1006,8 +1271,8 @@
  
  function roundPoint(point: types.Point): types.Point {
    return {
@@ -12978,7 +13025,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    };
  }
  
-@@ -1039,15 +1302,20 @@
+@@ -1039,15 +1304,20 @@
  }
  
  function isPointInsideQuad(point: types.Point, quad: types.Quad): boolean {
@@ -13004,7 +13051,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  }
  
  function findIntegerPointInsideQuad(quad: types.Quad): types.Point | undefined {
-@@ -1055,17 +1323,13 @@
+@@ -1055,17 +1325,13 @@
    const point = quadMiddlePoint(quad);
    point.x = Math.floor(point.x);
    point.y = Math.floor(point.y);
@@ -15120,7 +15167,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      // Retry upon all other errors.
      return false;
    }
-@@ -1195,134 +1480,254 @@
+@@ -1195,134 +1480,262 @@
    private async _retryWithProgressIfNotConnected<R>(
      progress: Progress,
      target: types.SelectorTarget,
@@ -15194,12 +15241,20 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +                log = `  locator resolved to ${injected.previewNode(element)}`;
 +              }
 +              injected.checkDeprecatedSelectorUsage(info.parsed, elements);
-+              return { log, success: !!element, element };
++              const rect = element?.getBoundingClientRect();
++              return {
++                log,
++                success: !!element,
++                element,
++                box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined,
++              };
 +            },
 +            { info: resolved.info, root: resolved.scope, callId: progress.metadata.id },
 +          ),
 +        );
-+        const { log, success } = await progress.race(result.evaluate(r => ({ log: r.log, success: r.success })));
++        const { log, success, box } = await progress.race(
++          result.evaluate(r => ({ log: r.log, success: r.success, box: r.box })),
++        );
 +        if (log) progress.log(log);
 +        if (waitForFrameVisible && !resolved.frameVisible) {
 +          progress.log('  element is inside a hidden frame, retrying');
@@ -15226,7 +15281,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +        const element = (await progress.race(result.evaluateHandle(r => r.element))) as dom.ElementHandle<Element>;
 +        result.dispose();
 +        try {
-+          const result = await action(progress, element, undefined, resolved.frameVisible);
++          const result = await action(progress, element, box, resolved.frameVisible);
 +          if (result === 'error:notconnected') {
 +            progress.log('element was detached from the DOM, retrying');
 +            return continuePolling;
@@ -15462,7 +15517,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          frameElement.dispose();
          if (generated === 'error:notconnected' || !generated)
            throw new Error(`Unable to generate locator for ${selector}`);
-@@ -1335,45 +1740,81 @@
+@@ -1335,45 +1748,81 @@
    }
  
    async textContent(progress: Progress, target: types.SelectorTarget): Promise<string | null> {
@@ -15564,7 +15619,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      return result.matches;
    }
  
-@@ -1383,16 +1824,82 @@
+@@ -1383,16 +1832,82 @@
    }
  
    async isVisibleInternal(progress: Progress, target: types.SelectorTarget): Promise<boolean> {
@@ -15655,7 +15710,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        return false;
      }
    }
-@@ -1417,54 +1924,130 @@
+@@ -1417,54 +1932,130 @@
      return this._elementState(progress, target, 'checked');
    }
  
@@ -15807,7 +15862,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      } finally {
        clearTimeout(timer!);
      }
-@@ -1479,11 +2062,12 @@
+@@ -1479,11 +2070,12 @@
        }
      }
      // `isSet` distinguishes "not collected yet" from "collected with received: undefined".
@@ -15823,7 +15878,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        await this._page.performActionPreChecks(progress);
  
        // Step 2: perform one-shot expect check without a timeout.
-@@ -1491,18 +2075,22 @@
+@@ -1491,18 +2083,22 @@
        // that should succeed when the locator is already visible.
        try {
          const resultOneShot = await this._expectInternal(progress, selector, options, lastIntermediateResult, true);
@@ -15851,7 +15906,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          if (matches === options.isNot) {
            // Keep waiting in these cases:
            // expect(locator).conditionThatDoesNotMatch
-@@ -1512,31 +2100,39 @@
+@@ -1512,31 +2108,39 @@
          return { matches, received };
        });
      } catch (e) {
@@ -15900,7 +15955,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      const mainWorld = options.expression === 'to.have.property';
      const isArray = options.expression === 'to.have.count' || options.expression.endsWith('.array');
      const effectiveSelector = selector ?? (options.expression === 'to.match.aria' ? 'body' : ':root');
-@@ -1546,19 +2142,24 @@
+@@ -1546,19 +2150,24 @@
      let missingReceived = false;
  
      // Non-array expectations are strict (callOnSelector throws on multiple); array ones are not.
@@ -15934,7 +15989,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      } else {
        // When no elements matched the selector, some assertions can still pass.
        if (options.expression === 'to.have.count') {
-@@ -1584,14 +2185,15 @@
+@@ -1584,14 +2193,15 @@
          missingReceived = true;
        }
        if (matches === options.isNot && !isArray) {
@@ -15957,7 +16012,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        }
      }
  
-@@ -1606,66 +2208,82 @@
+@@ -1606,66 +2216,82 @@
      return { matches, received };
    }
  
@@ -16091,7 +16146,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        } catch (error) {
          // Note: it is important to await "abort()" to prevent any side effects
          // after this method returns.
-@@ -1677,24 +2295,36 @@
+@@ -1677,24 +2303,36 @@
      });
    }
  
@@ -16144,7 +16199,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    async waitForFunctionValueInUtility<R>(progress: Progress, pageFunction: js.Func1<any, R>) {
-@@ -1720,25 +2350,28 @@
+@@ -1720,25 +2358,28 @@
        });
      } catch {
        const url = this.pendingDocument()?.request?.url();
@@ -16182,7 +16237,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        progress.wait(timeout),
      ]);
      progress.setAllowConcurrentOrNestedRaces(false);
-@@ -1748,47 +2381,313 @@
+@@ -1748,47 +2389,313 @@
      this._stopNetworkIdleTimer();
      this._detachedScope.close(error);
      for (const data of this._contextData.values()) {
@@ -16526,7 +16581,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    contextCreated(world: types.World, context: dom.FrameExecutionContext) {
-@@ -1806,19 +2705,16 @@
+@@ -1806,19 +2713,16 @@
    contextDestroyed(context: dom.FrameExecutionContext) {
      // Sometimes we get this after detach, in which case we should not reset
      // our already destroyed contexts to something that will never resolve.
@@ -16549,7 +16604,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        request._failFromDetachedDocument();
        this._page.frameManager.requestFailed(request, true);
      }
-@@ -1829,8 +2725,7 @@
+@@ -1829,8 +2733,7 @@
      // We should not start a timer and report networkidle in detached frames.
      // This happens at least in Firefox for child frames, where we may get requestFinished
      // after the frame was detached - probably a race in the Firefox itself.
@@ -16559,7 +16614,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._networkIdleTimer = setTimeout(() => {
        this._firedNetworkIdleSelf = true;
        this._page.mainFrame()._recalculateNetworkIdle();
-@@ -1838,32 +2733,63 @@
+@@ -1838,32 +2741,63 @@
    }
  
    _stopNetworkIdleTimer() {
@@ -16634,7 +16689,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        return { snapshot };
      }
      return { snapshot: await ariaSnapshotJSONForFrame(progress, this, options.selector, options) };
-@@ -1872,6 +2798,408 @@
+@@ -1872,6 +2806,408 @@
    private _asLocator(selector: string) {
      return asLocator(this._page.browserContext._browser.sdkLanguage(), selector);
    }
@@ -17043,7 +17098,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  }
  
  class SignalBarrier {
-@@ -1891,23 +3219,19 @@
+@@ -1891,23 +3227,19 @@
  
    addFrameNavigation(frame: Frame) {
      // Auto-wait top-level navigations only.
@@ -17076,7 +17131,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    retain() {
-@@ -1916,21 +3240,18 @@
+@@ -1916,21 +3248,18 @@
  
    release() {
      --this._protectCount;
@@ -19514,7 +19569,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/server/pageBinding.ts patchright/node_modules/playwright-core/src/server/pageBinding.ts
 ---
 +++
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,118 @@
 +/**
 + * Copyright (c) Microsoft Corporation.
 + *
@@ -19543,10 +19598,10 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +function addPageBinding(bindingName: string, needsHandle: boolean, utilityScriptSerializersFactory: typeof source) {
 +  const { serializeAsCallArgument } = utilityScriptSerializersFactory;
 +  // eslint-disable-next-line no-restricted-globals
-+  const binding = (globalThis as any)[bindingName];
-+  if (!binding || binding.toString().startsWith('(...args) => {')) return;
-+  // eslint-disable-next-line no-restricted-globals
-+  (globalThis as any)[bindingName] = (...args: any[]) => {
++  let binding = (globalThis as any)[bindingName];
++  if (binding?.toString().startsWith('(...args) => {')) return;
++  const pendingPayloads: string[] = [];
++  const wrapper = (...args: any[]) => {
 +    // eslint-disable-next-line no-restricted-globals
 +    const me = (globalThis as any)[bindingName];
 +    if (needsHandle && args.slice(1).some(arg => arg !== undefined))
@@ -19577,10 +19632,41 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 +      }
 +      payload = { name: bindingName, seq, serializedArgs };
 +    }
-+    binding(JSON.stringify(payload));
++    if (binding) binding(JSON.stringify(payload));
++    else pendingPayloads.push(JSON.stringify(payload));
 +    return promise;
 +  };
++  if (binding) {
++    // eslint-disable-next-line no-restricted-globals
++    (globalThis as any)[bindingName] = wrapper;
++    return;
++  }
++  const defineProperty = Object.defineProperty;
 +  // eslint-disable-next-line no-restricted-globals
++  const global = globalThis;
++  const flushPendingPayloads = async () => {
++    // Chrome only accepts calls to the raw binding once its assignment returned.
++    await undefined;
++    for (let i = 0; i < pendingPayloads.length; i++) binding(pendingPayloads[i]);
++    pendingPayloads.length = 0;
++  };
++  defineProperty(global, bindingName, {
++    configurable: true,
++    enumerable: true,
++    get: () => wrapper,
++    set: (rawBinding: unknown) => {
++      if (typeof rawBinding !== 'function') return;
++      binding = rawBinding;
++      defineProperty(global, bindingName, {
++        __proto__: null,
++        value: wrapper,
++        writable: true,
++        enumerable: true,
++        configurable: true,
++      });
++      flushPendingPayloads();
++    },
++  });
 +}
 +
 +export function takeBindingHandle(arg: { name: string; seq: number }) {
@@ -21654,7 +21740,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    stop() {
-@@ -77,26 +78,22 @@
+@@ -77,26 +78,25 @@
    }
  
    async resetForReuse() {
@@ -21677,6 +21763,9 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      this._eventListeners = [
        eventsHelper.addEventListener(this._context, BrowserContext.Events.Page, this._onPage.bind(this)),
 -      eventsHelper.addEventListener(this._context, BrowserContext.Events.FrameAttached, frame => this._annotateFrameHierarchy(frame)),
++      eventsHelper.addEventListener(this._context, BrowserContext.Events.FrameAttached, frame =>
++        this._annotateFrameHierarchy(frame),
++      ),
      ];
 -
 -    const { javaScriptEnabled } = this._context._options;
@@ -21687,7 +21776,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
    }
  
    dispose() {
-@@ -107,10 +104,10 @@
+@@ -107,10 +107,10 @@
      // Prepare expression synchronously.
      const needsHistoryReset = !!(frame as any)[kNeedsResetSymbol];
      (frame as any)[kNeedsResetSymbol] = false;
@@ -21700,7 +21789,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      } catch (e) {
        // If we fail to capture snapshot in this frame, we cannot rely on the snapshot index
        // being the same here and in snapshotter injected script.
-@@ -125,8 +122,7 @@
+@@ -125,8 +125,7 @@
      const snapshots = page.frames().map(async frame => {
        const data = await this._captureFrameSnapshot(frame, resetTargets);
        // Something went wrong -> bail out, our snapshots are best-efforty.
@@ -21710,7 +21799,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  
        const snapshot: FrameSnapshot = {
          callId,
-@@ -141,7 +137,7 @@
+@@ -141,7 +140,7 @@
          wallTime: data.wallTime,
          collectionTime: data.collectionTime,
          resourceOverrides: [],
@@ -21719,7 +21808,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        };
        for (const { url, content, contentType } of data.resourceOverrides) {
          if (typeof content === 'string') {
-@@ -160,23 +156,39 @@
+@@ -160,23 +159,39 @@
  
    private _onPage(page: Page) {
      // Annotate frame hierarchy so that snapshots could include frame ids.
@@ -21843,7 +21932,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      private _fakeBase: HTMLBaseElement;
      private _observer: MutationObserver;
      private _observedDocument: Document | undefined;
-@@ -103,116 +98,26 @@
+@@ -103,126 +98,20 @@
        this._nativeShadowRoot = window.ShadowRoot;
        this._nativeFirstChild = Object.getOwnPropertyDescriptor(window.Node.prototype, 'firstChild')!.get!;
        this._nativeNextSibling = Object.getOwnPropertyDescriptor(window.Node.prototype, 'nextSibling')!.get!;
@@ -21862,11 +21951,10 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 -      this._interceptNativeMethod(window.CSSGroupingRule.prototype, 'insertRule', invalidateCSSGroupingRule);
 -      this._interceptNativeMethod(window.CSSGroupingRule.prototype, 'deleteRule', invalidateCSSGroupingRule);
 -      this._interceptNativeGetter(window.CSSGroupingRule.prototype, 'cssRules', invalidateCSSGroupingRule);
-       this._interceptNativeSetter(window.StyleSheet.prototype, 'disabled', (sheet: StyleSheet) => {
+-      this._interceptNativeSetter(window.StyleSheet.prototype, 'disabled', (sheet: StyleSheet) => {
 -        if (sheet instanceof CSSStyleSheet)
 -          this._invalidateStyleSheet(sheet as CSSStyleSheet);
-+        if (sheet instanceof CSSStyleSheet) this._invalidateStyleSheet(sheet as CSSStyleSheet);
-       });
+-      });
 -      this._interceptNativeAsyncMethod(window.CSSStyleSheet.prototype, 'replace', (sheet: CSSStyleSheet) => this._invalidateStyleSheet(sheet));
 -
        this._fakeBase = document.createElement('base');
@@ -21953,18 +22041,18 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 -      });
 -    }
 -
-     private _interceptNativeSetter(obj: any, prop: string, cb: (thisObj: any, result: any) => void) {
-       const descriptor = Object.getOwnPropertyDescriptor(obj, prop)!;
-       Object.defineProperty(obj, prop, {
-         ...descriptor,
+-    private _interceptNativeSetter(obj: any, prop: string, cb: (thisObj: any, result: any) => void) {
+-      const descriptor = Object.getOwnPropertyDescriptor(obj, prop)!;
+-      Object.defineProperty(obj, prop, {
+-        ...descriptor,
 -        set: function(value: any) {
-+        set: function (value: any) {
-           const result = descriptor.set!.call(this, value);
-           cb(this, value);
-           return result;
-@@ -221,8 +126,7 @@
-     }
- 
+-          const result = descriptor.set!.call(this, value);
+-          cb(this, value);
+-          return result;
+-        },
+-      });
+-    }
+-
      private _handleMutations(list: MutationRecord[]) {
 -      for (const mutation of list)
 -        ensureCachedData(mutation.target).attributesCached = undefined;
@@ -21972,7 +22060,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
  
      private _ensureObservingCurrentDocument() {
-@@ -230,50 +134,41 @@
+@@ -230,50 +119,41 @@
        // a popup reusing its initial about:blank document), leaving our observers
        // and listeners bound to the stale one. Re-attach on swap.
        // https://github.com/microsoft/playwright/issues/40895
@@ -22043,7 +22131,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
      }
  
      markIframe(iframeElement: HTMLIFrameElement | HTMLFrameElement, frameId: string) {
-@@ -281,14 +176,11 @@
+@@ -281,14 +161,11 @@
      }
  
      resetHistory() {
@@ -22059,7 +22147,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          }
          for (let child = this._nativeFirstChild.call(node); child; child = this._nativeNextSibling.call(child))
            visitNode(child);
-@@ -298,42 +190,38 @@
+@@ -298,42 +175,38 @@
      }
  
      private __sanitizeMetaAttribute(name: string, value: string, httpEquiv: string) {
@@ -22117,7 +22205,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        try {
          return new URL(url, base).href;
        } catch (e) {
-@@ -343,34 +231,22 @@
+@@ -343,34 +216,23 @@
  
      private _getSheetBase(sheet: CSSStyleSheet): string {
        let rootSheet = sheet;
@@ -22142,6 +22230,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
 -      } finally {
 -        this._readingStyleSheet = false;
 -      }
++      if (sheet.disabled) return '';
 +      const rules: string[] = [];
 +      for (const rule of sheet.cssRules) rules.push(rule.cssText);
 +      return rules.join('\n');
@@ -22159,7 +22248,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
        let nodeCounter = 0;
        let shadowDomNesting = 0;
        let headNesting = 0;
-@@ -381,35 +257,28 @@
+@@ -381,35 +243,28 @@
  
        const definedCustomElements = new Set<string>();
  
@@ -22202,7 +22291,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  
          const data = ensureCachedData(node);
          const values: any[] = [];
-@@ -421,10 +290,9 @@
+@@ -421,10 +276,9 @@
            values.push(value);
          };
  
@@ -22215,7 +22304,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
            nodeCounter += extraNodes;
            data.ref = [snapshotNumber, nodeCounter++];
            data.cached = values;
-@@ -440,8 +308,7 @@
+@@ -440,8 +294,7 @@
          if (nodeName === 'STYLE') {
            const sheet = (node as HTMLStyleElement).sheet;
            let cssText: string | undefined;
@@ -22225,7 +22314,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
            cssText = cssText || node.textContent || '';
            expectValue(cssText);
            // Compensate for the extra 'cssText' text node.
-@@ -470,8 +337,7 @@
+@@ -470,12 +323,15 @@
            }
          };
  
@@ -22235,7 +22324,16 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
  
          if (nodeType === Node.ELEMENT_NODE) {
            const element = node as Element;
-@@ -501,13 +367,17 @@
+-          if (element.localName.includes('-') && window.customElements?.get(element.localName))
++          if (
++            element.localName.includes('-') &&
++            element.matches(':defined') &&
++            Object.getPrototypeOf(element) === HTMLElement.prototype
++          )
+             definedCustomElements.add(element.localName);
+           if (nodeName === 'INPUT' || nodeName === 'TEXTAREA') {
+             const value = (element as HTMLInputElement).value;
+@@ -501,13 +357,17 @@
                left: boundingRect.left,
                top: boundingRect.top,
                right: boundingRect.right,
@@ -22255,7 +22353,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
              const value = 'true';
              expectValue(kPopoverOpenAttribute);
              expectValue(value);
-@@ -549,17 +419,13 @@
+@@ -549,17 +409,13 @@
          }
          for (let child = this._nativeFirstChild.call(node); child; child = this._nativeNextSibling.call(child))
            visitChild(child);
@@ -22277,7 +22375,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
            expectValue(kEndOfList);
          }
  
-@@ -592,34 +458,24 @@
+@@ -592,34 +448,24 @@
  
          // We can skip attributes comparison because nothing else has changed,
          // and mutation observer didn't tell us about the attributes.
@@ -22322,7 +22420,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
              expectValue(name);
              expectValue(value);
              attrs[name] = value;
-@@ -627,23 +483,24 @@
+@@ -627,23 +473,24 @@
            expectValue(kEndOfList);
          }
  
@@ -22355,7 +22453,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          };
        };
  
-@@ -668,9 +525,8 @@
+@@ -668,9 +515,8 @@
          collectionTime: 0,
        };
  
@@ -22367,7 +22465,7 @@ diff -ruN -x protocol.yml --minimal playwright/node_modules/playwright-core/src/
          const content = this._updateLinkStyleSheetTextIfNeeded(sheet, snapshotNumber);
          if (content === undefined) {
            // Unable to capture stylesheet contents.
-@@ -678,12 +534,17 @@
+@@ -678,12 +524,17 @@
          }
          const base = this._getSheetBase(sheet);
          const url = removeHash(this._resolveUrl(base, sheet.href!));
@@ -32615,7 +32713,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      const session = this._session.createChildSession(sessionId);
      if (!targetInfo.browserContextId) {
        // A terminated shared worker that another client is still attached to is reported
-@@ -202,7 +201,9 @@
+@@ -202,15 +201,24 @@
  
      if (targetInfo.type === 'page' || treatOtherAsPage) {
        const opener = targetInfo.openerId ? this._crPages.get(targetInfo.openerId) || null : null;
@@ -32626,7 +32724,24 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        this._crPages.set(targetInfo.targetId, crPage);
        return;
      }
-@@ -240,11 +241,9 @@
+ 
+     if (targetInfo.type === 'service_worker') {
+       const serviceWorker = new CRServiceWorker(context, session, targetInfo.url);
+-      this._serviceWorkers.set(targetInfo.targetId, serviceWorker);
+-      context.emit(CRBrowserContext.CREvents.ServiceWorker, serviceWorker);
++      const reportServiceWorker = () => {
++        this._serviceWorkers.set(targetInfo.targetId, serviceWorker);
++        context.emit(CRBrowserContext.CREvents.ServiceWorker, serviceWorker);
++      };
++      if (!targetInfo.url.startsWith('chrome-extension://')) return reportServiceWorker();
++      this._isComponentExtensionWorker(session).then(
++        isComponentExtension => (isComponentExtension ? session.detach().catch(() => {}) : reportServiceWorker()),
++        () => serviceWorker.didClose(),
++      );
+       return;
+     }
+ 
+@@ -240,11 +248,9 @@
    }
  
    private _didDisconnect() {
@@ -32640,7 +32755,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._serviceWorkers.clear();
      this.didClose();
    }
-@@ -252,8 +251,7 @@
+@@ -252,8 +258,7 @@
    private _findOwningPage(frameId: string) {
      for (const crPage of this._crPages.values()) {
        const frame = crPage._page.frameManager.frame(frameId);
@@ -32650,7 +32765,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
      return null;
    }
-@@ -270,18 +268,14 @@
+@@ -270,18 +275,14 @@
  
      let originPage = page._page.initializedOrUndefined();
      // If it's a new window download, report it on the opener page.
@@ -32673,7 +32788,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async _closePage(crPage: CRPage) {
-@@ -292,28 +286,32 @@
+@@ -292,28 +293,32 @@
      return await this._connection.createBrowserSession();
    }
  
@@ -32718,7 +32833,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
    }
  
-@@ -321,7 +319,7 @@
+@@ -321,7 +326,7 @@
      assert(this._tracingClient, 'Tracing was not started.');
      const [event] = await Promise.all([
        new Promise(f => this._tracingClient!.once('Tracing.tracingComplete', f)),
@@ -32727,7 +32842,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      ]);
      const tracingPath = path.join(this.options.artifactsDir, createGuid() + '.crtrace');
      await saveProtocolStream(this._tracingClient, (event as any).stream!, tracingPath);
-@@ -336,8 +334,7 @@
+@@ -336,10 +341,21 @@
    }
  
    async _clientRootSession(): Promise<CDPSession> {
@@ -32736,8 +32851,22 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +    if (!this._clientRootSessionPromise) this._clientRootSessionPromise = this._connection.createBrowserSession();
      return this._clientRootSessionPromise;
    }
++
++  async _isComponentExtensionWorker(session: CRSession) {
++    // Extension APIs are only available once the worker script has loaded.
++    await new Promise(resolve => session.once('Inspector.workerScriptLoaded', resolve));
++    const { result } = await session.send('Runtime.evaluate', {
++      expression: 'chrome.management.getSelf().then(self => self.installType)',
++      awaitPromise: true,
++      returnByValue: true,
++    });
++    // Chromium reports its own component extensions with the "other" install type.
++    return result.value === 'other';
++  }
  }
-@@ -363,12 +360,14 @@
+ 
+ const CREvents = {
+@@ -363,12 +379,14 @@
      assert(!Array.from(this._browser._crPages.values()).some(page => page._browserContext === this));
      const promises: Promise<any>[] = [super.initialize()];
      if (this._browser.options.name !== 'clank' && this._options.acceptDownloads !== 'internal-browser-default') {
@@ -32758,7 +32887,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
      await Promise.all(promises);
    }
-@@ -382,38 +381,58 @@
+@@ -382,38 +400,58 @@
    }
  
    override async doCreateNewPage(): Promise<Page> {
@@ -32838,7 +32967,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        const copy: Protocol.Network.CookieParam = {
          name,
          value,
-@@ -423,7 +442,7 @@
+@@ -423,7 +461,7 @@
          expires,
          httpOnly,
          secure,
@@ -32847,7 +32976,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        };
        if (partitionKey) {
          copy.partitionKey = {
-@@ -437,7 +456,7 @@
+@@ -437,7 +475,7 @@
  
      await this._browser._session.send('Storage.setCookies', {
        cookies: network.rewriteCookies(cookies).map(toChromiumCookie),
@@ -32856,7 +32985,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
    }
  
-@@ -446,7 +465,10 @@
+@@ -446,7 +484,10 @@
    }
  
    async doGrantPermissions(origin: string, permissions: string[]) {
@@ -32868,7 +32997,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        ['geolocation', 'geolocation'],
        ['midi', 'midi'],
        ['notifications', 'notifications'],
-@@ -468,14 +490,19 @@
+@@ -468,14 +509,19 @@
        ['screen-wake-lock', 'wakeLockScreen'],
      ]);
  
@@ -32892,7 +33021,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      };
  
      try {
-@@ -495,15 +522,12 @@
+@@ -495,15 +541,12 @@
    async setGeolocation(geolocation?: types.Geolocation): Promise<void> {
      verifyGeolocation(geolocation);
      this._options.geolocation = geolocation;
@@ -32911,7 +33040,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async setUserAgent(userAgent: string | undefined): Promise<void> {
-@@ -515,35 +539,27 @@
+@@ -515,35 +558,27 @@
    }
  
    async doUpdateOffline(): Promise<void> {
@@ -32955,7 +33084,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    override async doUpdateDefaultViewport() {
-@@ -555,8 +571,7 @@
+@@ -555,8 +590,7 @@
    }
  
    override async doExposePlaywrightBinding() {
@@ -32965,7 +33094,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async doClose(reason: string | undefined): Promise<void | 'close-browser'> {
-@@ -577,8 +592,7 @@
+@@ -577,8 +611,7 @@
      await this._browser._session.send('Target.disposeBrowserContext', { browserContextId: this._browserContextId });
      this._browser._contexts.delete(this._browserContextId);
      for (const [targetId, serviceWorker] of this._browser._serviceWorkers) {
@@ -32975,7 +33104,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        // When closing a browser context, service workers are shutdown
        // asynchronously and we get detached from them later.
        // To avoid the wrong order of notifications, we manually fire
-@@ -589,8 +603,7 @@
+@@ -589,8 +622,7 @@
    }
  
    override async clearCache(): Promise<void> {
@@ -32985,7 +33114,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async cancelDownload(guid: string) {
-@@ -604,7 +617,9 @@
+@@ -604,7 +636,9 @@
    }
  
    serviceWorkers(): CRServiceWorker[] {
@@ -32996,7 +33125,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async newCDPSession(page: Page | Frame): Promise<CDPSession> {
-@@ -623,12 +638,21 @@
+@@ -623,12 +657,21 @@
      const rootSession = await this._browser._clientRootSession();
      return rootSession.attachToTarget(targetId);
    }
@@ -34835,7 +34964,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        try {
          const { windowId } = await this._client.send('Browser.getWindowForTarget');
          this._windowId = windowId;
-@@ -496,118 +594,110 @@
+@@ -496,118 +594,114 @@
      this._bufferedAttachedToTargetEvents = [];
  
      const promises: Promise<any>[] = [
@@ -34974,6 +35103,11 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        // and we do not stall while connecting to the browser.
        promises.push(this._client._sendMayFail('Inspector.enable'));
      }
++
++    if (!this._page.isStorageStatePage) {
++      for (const binding of this._crPage._page.allBindings()) promises.push(this._initBinding(binding));
++    }
++
      promises.push(this._client.send('Runtime.runIfWaitingForDebugger'));
 -    promises.push(this._firstNonInitialNavigationCommittedPromise);
 -    await Promise.all(promises);
@@ -34990,7 +35124,6 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 -        await new Promise(f => setTimeout(f, 250));
 -      }
 +    if (!this._page.isStorageStatePage) {
-+      for (const binding of this._crPage._page.allBindings()) promises.push(this._initBinding(binding));
 +      for (const initScript of [...this._crPage._browserContext.initScripts, ...this._crPage._page.initScripts])
 +        promises.push(this._evaluateOnNewDocument(initScript, 'main', true));
      }
@@ -35013,7 +35146,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      eventsHelper.removeEventListeners(this._eventListeners);
      this._crPage._networkManager.removeSession(this._client);
      this._crPage._sessions.delete(this._targetId);
-@@ -615,53 +705,56 @@
+@@ -615,53 +709,56 @@
    }
  
    async _navigate(frame: frames.Frame, url: string, referrer: string | undefined): Promise<frames.GotoResult> {
@@ -35094,7 +35227,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      return session && session !== this && !session._swappedIn;
    }
  
-@@ -672,8 +765,7 @@
+@@ -672,8 +769,7 @@
        frameSession._swappedIn = true;
        const frame = this._page.frameManager.frame(frameId);
        // Frame or even a whole subtree may be already gone, because some ancestor did navigate.
@@ -35104,7 +35237,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        return;
      }
      if (parentFrameId && !this._page.frameManager.frame(parentFrameId)) {
-@@ -686,26 +778,59 @@
+@@ -686,26 +782,59 @@
      this._page.frameManager.frameAttached(frameId, parentFrameId);
    }
  
@@ -35176,7 +35309,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._page.frameManager.frameCommittedSameDocumentNavigation(frameId, url);
    }
  
-@@ -721,8 +846,7 @@
+@@ -721,8 +850,7 @@
        // Page.frameDetached arrives before Target.attachedToTarget.
        // We should keep the frame in the tree, and it will be used for the new target.
        const frame = this._page.frameManager.frame(frameId);
@@ -35186,7 +35319,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        return;
      }
      // Just a regular frame detach.
-@@ -730,32 +854,40 @@
+@@ -730,32 +858,40 @@
    }
  
    _onExecutionContextCreated(contextPayload: Protocol.Runtime.ExecutionContextDescription) {
@@ -35240,7 +35373,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    _onAttachedToTarget(parentSession: CRSession, event: Protocol.Target.attachedToTargetPayload) {
-@@ -776,12 +908,10 @@
+@@ -776,12 +912,10 @@
          const parentFrame = this._page.frameManager.frame(event.targetInfo.parentFrameId) ?? this._page.mainFrame();
          frame = this._page.frameManager.frameAttached(targetId, parentFrame._id);
        }
@@ -35255,7 +35388,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        }
        const frameSession = new FrameSession(this._crPage, session, targetId, this);
        this._crPage._sessions.set(targetId, frameSession);
-@@ -806,7 +936,7 @@
+@@ -806,7 +940,7 @@
      this._initializeWorker(session, event);
    }
  
@@ -35264,7 +35397,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      const url = event.targetInfo.url;
      const worker = new Worker(this._page, url);
      this._page.addWorker(event.sessionId, worker);
-@@ -814,33 +944,56 @@
+@@ -814,33 +948,56 @@
      session.once('Runtime.executionContextCreated', async event => {
        worker.createExecutionContext(new CRExecutionContext(session, event.context));
      });
@@ -35331,7 +35464,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._workerSessions.delete(sessionId);
      this._crPage._networkManager.removeSession(workerSession);
      workerSession.dispose();
-@@ -850,8 +1003,7 @@
+@@ -850,8 +1007,7 @@
  
    _onDetachedFromTarget(parentSession: CRSession, event: Protocol.Target.detachedFromTargetPayload) {
      // This might be a worker...
@@ -35341,7 +35474,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  
      // ... or an oopif.
      const childFrameSession = this._crPage._sessions.get(event.targetId!);
-@@ -871,13 +1023,15 @@
+@@ -871,13 +1027,15 @@
      // In this case we don't know whether this is a remote frame detach,
      // or just a remote -> local transition. In the latter case, frameAttached
      // is already inflight, so let's make a safe roundtrip to ensure it arrives.
@@ -35364,7 +35497,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    _onWindowOpen(event: Protocol.Page.windowOpenPayload) {
-@@ -902,35 +1056,66 @@
+@@ -902,35 +1060,66 @@
        return;
      }
      const context = this._contextIdToContext.get(event.executionContextId);
@@ -35440,7 +35573,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    _onDialogClosed() {
-@@ -953,8 +1138,7 @@
+@@ -953,8 +1142,7 @@
  
    _onLogEntryAdded(event: Protocol.Log.entryAddedPayload) {
      const { level, text, args, source, url, lineNumber } = event.entry;
@@ -35450,7 +35583,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      if (source !== 'worker') {
        const location: types.ConsoleMessageLocation = {
          url: url || '',
-@@ -966,11 +1150,9 @@
+@@ -966,11 +1154,9 @@
    }
  
    async _onFileChooserOpened(event: Protocol.Page.fileChooserOpenedPayload) {
@@ -35464,7 +35597,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      let handle;
      try {
        const utilityContext = await frame.utilityContext();
-@@ -992,30 +1174,29 @@
+@@ -992,30 +1178,29 @@
  
    _onScreencastFrame(payload: Protocol.Page.screencastFramePayload) {
      const buffer = Buffer.from(payload.data, 'base64');
@@ -35508,7 +35641,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      const viewportSize = emulatedSize.viewport;
      const screenSize = emulatedSize.screen;
      const isLandscape = screenSize.width > screenSize.height;
-@@ -1026,25 +1207,23 @@
+@@ -1026,25 +1211,23 @@
        screenWidth: screenSize.width,
        screenHeight: screenSize.height,
        deviceScaleFactor: options.deviceScaleFactor || 1,
@@ -35544,7 +35677,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          if (this._crPage._browserContext.isPersistentContext()) {
            // FIXME: Chrome bug: OOPIF router is confused when hit target is
            // outside browser window.
-@@ -1052,10 +1231,12 @@
+@@ -1052,10 +1235,12 @@
            insets.height += 46;
          }
        }
@@ -35561,7 +35694,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
      // Make sure that the viewport emulationis set after the embedder window resize.
      promises.push(this._client.send('Emulation.setDeviceMetricsOverride', metricsOverride));
-@@ -1065,7 +1246,7 @@
+@@ -1065,7 +1250,7 @@
  
    async windowBounds(): Promise<WindowBounds> {
      const { bounds } = await this._client.send('Browser.getWindowBounds', {
@@ -35570,7 +35703,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
      return bounds;
    }
-@@ -1073,7 +1254,7 @@
+@@ -1073,7 +1258,7 @@
    async setWindowBounds(bounds: WindowBounds) {
      return await this._client.send('Browser.setWindowBounds', {
        windowId: this._windowId!,
@@ -35579,7 +35712,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
    }
  
-@@ -1110,14 +1291,17 @@
+@@ -1110,14 +1295,17 @@
  
    async _updateFileChooserInterception(initial: boolean) {
      const enabled = this._page.fileChooserIntercepted();
@@ -35600,7 +35733,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._initScriptIds.set(initScript, identifier);
    }
  
-@@ -1125,11 +1309,14 @@
+@@ -1125,11 +1313,14 @@
      const ids: string[] = [];
      for (const script of initScripts) {
        const id = this._initScriptIds.get(script);
@@ -35618,7 +35751,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async exposePlaywrightBinding() {
-@@ -1138,10 +1325,9 @@
+@@ -1138,10 +1329,9 @@
  
    async _getContentFrame(handle: dom.ElementHandle): Promise<frames.Frame | null> {
      const nodeInfo = await this._client.send('DOM.describeNode', {
@@ -35631,7 +35764,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      return this._page.frameManager.frame(nodeInfo.node.frameId);
    }
  
-@@ -1149,97 +1335,122 @@
+@@ -1149,97 +1339,122 @@
      // document.documentElement has frameId of the owner frame.
      const documentElement = await handle.evaluateHandle(node => {
        const doc = node as Document;
@@ -35794,7 +35927,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  }
  
  async function emulateLocale(session: CRSession, locale: string) {
-@@ -1249,8 +1460,7 @@
+@@ -1249,8 +1464,7 @@
      // All pages in the same renderer share locale. All such pages belong to the same
      // context and if locale is overridden for one of them its value is the same as
      // we are trying to set so it's not a problem.
@@ -35804,7 +35937,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      throw exception;
    }
  }
-@@ -1259,10 +1469,8 @@
+@@ -1259,10 +1473,8 @@
    try {
      await session.send('Emulation.setTimezoneOverride', { timezoneId: timezoneId });
    } catch (exception) {
@@ -35817,7 +35950,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      throw exception;
    }
  }
-@@ -1270,8 +1478,7 @@
+@@ -1270,8 +1482,7 @@
  // Chromium reference: https://source.chromium.org/chromium/chromium/src/+/main:components/embedder_support/user_agent_utils.cc;l=434;drc=70a6711e08e9f9e0d8e4c48e9ba5cab62eb010c2
  export function calculateUserAgentMetadata(options: types.BrowserContextOptions) {
    const ua = options.userAgent;
@@ -35827,7 +35960,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    const metadata: Protocol.Emulation.UserAgentMetadata = {
      mobile: !!options.isMobile,
      model: '',
-@@ -1299,15 +1506,13 @@
+@@ -1299,15 +1510,13 @@
    } else if (macOSMatch) {
      metadata.platform = 'macOS';
      metadata.platformVersion = macOSMatch[1];
@@ -35866,7 +35999,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      });
  
      if (this.browserContext._browser.majorVersion() >= 143)
-@@ -59,19 +57,39 @@
+@@ -59,19 +57,43 @@
      }
  
      session.on('Runtime.consoleAPICalled', event => {
@@ -35894,24 +36027,28 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        session._sendMayFail('Runtime.runIfWaitingForDebugger', {});
      });
 +
-+    session
-+      ._sendMayFail('Runtime.evaluate', {
-+        expression: 'this',
-+        serializationOptions: { serialization: 'idOnly' },
-+      })
-+      .then(globalThis => {
-+        if (globalThis && globalThis.result && globalThis.result.objectId) {
-+          var globalThisObjId = globalThis.result.objectId;
-+          var executionContextId = parseInt(globalThisObjId.split('.')[1], 10);
-+          if (!isNaN(executionContextId)) {
-+            this.createExecutionContext(new CRExecutionContext(session, { id: executionContextId }));
++    const createExecutionContext = () =>
++      session
++        ._sendMayFail('Runtime.evaluate', {
++          expression: 'this',
++          serializationOptions: { serialization: 'idOnly' },
++        })
++        .then(globalThis => {
++          if (globalThis && globalThis.result && globalThis.result.objectId) {
++            var globalThisObjId = globalThis.result.objectId;
++            var executionContextId = parseInt(globalThisObjId.split('.')[1], 10);
++            if (!isNaN(executionContextId)) {
++              this.createExecutionContext(new CRExecutionContext(session, { id: executionContextId }));
++            }
 +          }
-+        }
-+      });
++        });
++    createExecutionContext();
++    // A restarted worker has a new execution context, which is not reported without Runtime.enable.
++    session.on('Inspector.targetReloadedAfterCrash', createExecutionContext);
    }
  
    override didClose() {
-@@ -81,35 +99,37 @@
+@@ -81,35 +103,37 @@
    }
  
    async updateOffline(): Promise<void> {
@@ -35964,7 +36101,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      await this._networkManager?.setRequestInterception(this.needsRequestInterception()).catch(() => {});
    }
  
-@@ -131,8 +151,7 @@
+@@ -131,8 +155,7 @@
  
    requestStarted(request: network.Request, route?: network.RouteDelegate) {
      this.browserContext.emit(BrowserContext.Events.Request, request);
@@ -37444,7 +37581,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    _type_JSHandle = true;
  
    static fromJSHandle(scope: JSHandleDispatcherParentScope, handle: js.JSHandle): JSHandleDispatcher {
-@@ -42,34 +46,64 @@
+@@ -42,34 +46,65 @@
      jsHandle._setPreviewCallback(preview => this._dispatchEvent('previewUpdated', { preview }));
    }
  
@@ -37477,6 +37614,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +      parseArgument(params.arg),
 +      params.isolatedContext,
 +    );
++    if (params.isolatedContext === false) await jsHandle.asElement()?._previewPromise;
      // If "jsHandle" is an ElementHandle, it belongs to the same frame as "this".
      return { handle: ElementHandleDispatcher.fromJSOrElementHandle(this.parentScope() as FrameDispatcher, jsHandle) };
    }
@@ -37517,7 +37655,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      return { value: serializeResult(await this._object.jsonValue(progress)) };
    }
  
-@@ -82,7 +116,10 @@
+@@ -82,7 +117,10 @@
  // Generic channel parser converts guids to JSHandleDispatchers,
  // and this function takes care of converting them into underlying JSHandles.
  export function parseArgument(arg: channels.SerializedArgument): any {
@@ -38286,7 +38424,12 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
      return this._injectedScriptPromise;
    }
-@@ -144,32 +158,42 @@
+@@ -140,36 +154,46 @@
+     super(context, 'node', undefined, objectId);
+     this._page = context.frame._page;
+     this._frame = context.frame;
+-    this._initializePreview().catch(e => {});
++    this._previewPromise = this._initializePreview().catch(e => {});
    }
  
    async _initializePreview() {
@@ -39559,7 +39702,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          if (style === 'transformed') {
            // We cannot translate coordinates when iframe has any transform applied.
            // The best we can do right now is to skip the hitPoint check,
-@@ -976,23 +1240,22 @@
+@@ -976,23 +1240,24 @@
          const element = data[i - 1].frameElement!;
          const point = data[i].pointInFrame;
          // Hit target in the parent frame should hit the child frame element.
@@ -39582,6 +39725,8 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +      for (const frameElement of temporaryFrameElements) frameElement.dispose();
      }
    }
++
++  _previewPromise: Promise<void>;
  }
  
  export function throwRetargetableDOMError<T>(result: T | 'error:notconnected'): T {
@@ -39591,7 +39736,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    return result;
  }
  
-@@ -1006,8 +1269,8 @@
+@@ -1006,8 +1271,8 @@
  
  function roundPoint(point: types.Point): types.Point {
    return {
@@ -39602,7 +39747,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    };
  }
  
-@@ -1039,15 +1302,20 @@
+@@ -1039,15 +1304,20 @@
  }
  
  function isPointInsideQuad(point: types.Point, quad: types.Quad): boolean {
@@ -39628,7 +39773,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  }
  
  function findIntegerPointInsideQuad(quad: types.Quad): types.Point | undefined {
-@@ -1055,17 +1323,13 @@
+@@ -1055,17 +1325,13 @@
    const point = quadMiddlePoint(quad);
    point.x = Math.floor(point.x);
    point.y = Math.floor(point.y);
@@ -41744,7 +41889,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      // Retry upon all other errors.
      return false;
    }
-@@ -1195,134 +1480,254 @@
+@@ -1195,134 +1480,262 @@
    private async _retryWithProgressIfNotConnected<R>(
      progress: Progress,
      target: types.SelectorTarget,
@@ -41818,12 +41963,20 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +                log = `  locator resolved to ${injected.previewNode(element)}`;
 +              }
 +              injected.checkDeprecatedSelectorUsage(info.parsed, elements);
-+              return { log, success: !!element, element };
++              const rect = element?.getBoundingClientRect();
++              return {
++                log,
++                success: !!element,
++                element,
++                box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined,
++              };
 +            },
 +            { info: resolved.info, root: resolved.scope, callId: progress.metadata.id },
 +          ),
 +        );
-+        const { log, success } = await progress.race(result.evaluate(r => ({ log: r.log, success: r.success })));
++        const { log, success, box } = await progress.race(
++          result.evaluate(r => ({ log: r.log, success: r.success, box: r.box })),
++        );
 +        if (log) progress.log(log);
 +        if (waitForFrameVisible && !resolved.frameVisible) {
 +          progress.log('  element is inside a hidden frame, retrying');
@@ -41850,7 +42003,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +        const element = (await progress.race(result.evaluateHandle(r => r.element))) as dom.ElementHandle<Element>;
 +        result.dispose();
 +        try {
-+          const result = await action(progress, element, undefined, resolved.frameVisible);
++          const result = await action(progress, element, box, resolved.frameVisible);
 +          if (result === 'error:notconnected') {
 +            progress.log('element was detached from the DOM, retrying');
 +            return continuePolling;
@@ -42086,7 +42239,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          frameElement.dispose();
          if (generated === 'error:notconnected' || !generated)
            throw new Error(`Unable to generate locator for ${selector}`);
-@@ -1335,45 +1740,81 @@
+@@ -1335,45 +1748,81 @@
    }
  
    async textContent(progress: Progress, target: types.SelectorTarget): Promise<string | null> {
@@ -42188,7 +42341,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      return result.matches;
    }
  
-@@ -1383,16 +1824,82 @@
+@@ -1383,16 +1832,82 @@
    }
  
    async isVisibleInternal(progress: Progress, target: types.SelectorTarget): Promise<boolean> {
@@ -42279,7 +42432,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        return false;
      }
    }
-@@ -1417,54 +1924,130 @@
+@@ -1417,54 +1932,130 @@
      return this._elementState(progress, target, 'checked');
    }
  
@@ -42431,7 +42584,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      } finally {
        clearTimeout(timer!);
      }
-@@ -1479,11 +2062,12 @@
+@@ -1479,11 +2070,12 @@
        }
      }
      // `isSet` distinguishes "not collected yet" from "collected with received: undefined".
@@ -42447,7 +42600,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        await this._page.performActionPreChecks(progress);
  
        // Step 2: perform one-shot expect check without a timeout.
-@@ -1491,18 +2075,22 @@
+@@ -1491,18 +2083,22 @@
        // that should succeed when the locator is already visible.
        try {
          const resultOneShot = await this._expectInternal(progress, selector, options, lastIntermediateResult, true);
@@ -42475,7 +42628,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          if (matches === options.isNot) {
            // Keep waiting in these cases:
            // expect(locator).conditionThatDoesNotMatch
-@@ -1512,31 +2100,39 @@
+@@ -1512,31 +2108,39 @@
          return { matches, received };
        });
      } catch (e) {
@@ -42524,7 +42677,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      const mainWorld = options.expression === 'to.have.property';
      const isArray = options.expression === 'to.have.count' || options.expression.endsWith('.array');
      const effectiveSelector = selector ?? (options.expression === 'to.match.aria' ? 'body' : ':root');
-@@ -1546,19 +2142,24 @@
+@@ -1546,19 +2150,24 @@
      let missingReceived = false;
  
      // Non-array expectations are strict (callOnSelector throws on multiple); array ones are not.
@@ -42558,7 +42711,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      } else {
        // When no elements matched the selector, some assertions can still pass.
        if (options.expression === 'to.have.count') {
-@@ -1584,14 +2185,15 @@
+@@ -1584,14 +2193,15 @@
          missingReceived = true;
        }
        if (matches === options.isNot && !isArray) {
@@ -42581,7 +42734,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        }
      }
  
-@@ -1606,66 +2208,82 @@
+@@ -1606,66 +2216,82 @@
      return { matches, received };
    }
  
@@ -42715,7 +42868,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        } catch (error) {
          // Note: it is important to await "abort()" to prevent any side effects
          // after this method returns.
-@@ -1677,24 +2295,36 @@
+@@ -1677,24 +2303,36 @@
      });
    }
  
@@ -42768,7 +42921,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    async waitForFunctionValueInUtility<R>(progress: Progress, pageFunction: js.Func1<any, R>) {
-@@ -1720,25 +2350,28 @@
+@@ -1720,25 +2358,28 @@
        });
      } catch {
        const url = this.pendingDocument()?.request?.url();
@@ -42806,7 +42959,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        progress.wait(timeout),
      ]);
      progress.setAllowConcurrentOrNestedRaces(false);
-@@ -1748,47 +2381,313 @@
+@@ -1748,47 +2389,313 @@
      this._stopNetworkIdleTimer();
      this._detachedScope.close(error);
      for (const data of this._contextData.values()) {
@@ -43150,7 +43303,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    contextCreated(world: types.World, context: dom.FrameExecutionContext) {
-@@ -1806,19 +2705,16 @@
+@@ -1806,19 +2713,16 @@
    contextDestroyed(context: dom.FrameExecutionContext) {
      // Sometimes we get this after detach, in which case we should not reset
      // our already destroyed contexts to something that will never resolve.
@@ -43173,7 +43326,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        request._failFromDetachedDocument();
        this._page.frameManager.requestFailed(request, true);
      }
-@@ -1829,8 +2725,7 @@
+@@ -1829,8 +2733,7 @@
      // We should not start a timer and report networkidle in detached frames.
      // This happens at least in Firefox for child frames, where we may get requestFinished
      // after the frame was detached - probably a race in the Firefox itself.
@@ -43183,7 +43336,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._networkIdleTimer = setTimeout(() => {
        this._firedNetworkIdleSelf = true;
        this._page.mainFrame()._recalculateNetworkIdle();
-@@ -1838,32 +2733,63 @@
+@@ -1838,32 +2741,63 @@
    }
  
    _stopNetworkIdleTimer() {
@@ -43258,7 +43411,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        return { snapshot };
      }
      return { snapshot: await ariaSnapshotJSONForFrame(progress, this, options.selector, options) };
-@@ -1872,6 +2798,408 @@
+@@ -1872,6 +2806,408 @@
    private _asLocator(selector: string) {
      return asLocator(this._page.browserContext._browser.sdkLanguage(), selector);
    }
@@ -43667,7 +43820,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  }
  
  class SignalBarrier {
-@@ -1891,23 +3219,19 @@
+@@ -1891,23 +3227,19 @@
  
    addFrameNavigation(frame: Frame) {
      // Auto-wait top-level navigations only.
@@ -43700,7 +43853,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    retain() {
-@@ -1916,21 +3240,18 @@
+@@ -1916,21 +3248,18 @@
  
    release() {
      --this._protectCount;
@@ -46138,7 +46291,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/server/pageBinding.ts patchright/packages/playwright-core/src/server/pageBinding.ts
 ---
 +++
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,118 @@
 +/**
 + * Copyright (c) Microsoft Corporation.
 + *
@@ -46167,10 +46320,10 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +function addPageBinding(bindingName: string, needsHandle: boolean, utilityScriptSerializersFactory: typeof source) {
 +  const { serializeAsCallArgument } = utilityScriptSerializersFactory;
 +  // eslint-disable-next-line no-restricted-globals
-+  const binding = (globalThis as any)[bindingName];
-+  if (!binding || binding.toString().startsWith('(...args) => {')) return;
-+  // eslint-disable-next-line no-restricted-globals
-+  (globalThis as any)[bindingName] = (...args: any[]) => {
++  let binding = (globalThis as any)[bindingName];
++  if (binding?.toString().startsWith('(...args) => {')) return;
++  const pendingPayloads: string[] = [];
++  const wrapper = (...args: any[]) => {
 +    // eslint-disable-next-line no-restricted-globals
 +    const me = (globalThis as any)[bindingName];
 +    if (needsHandle && args.slice(1).some(arg => arg !== undefined))
@@ -46201,10 +46354,41 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 +      }
 +      payload = { name: bindingName, seq, serializedArgs };
 +    }
-+    binding(JSON.stringify(payload));
++    if (binding) binding(JSON.stringify(payload));
++    else pendingPayloads.push(JSON.stringify(payload));
 +    return promise;
 +  };
++  if (binding) {
++    // eslint-disable-next-line no-restricted-globals
++    (globalThis as any)[bindingName] = wrapper;
++    return;
++  }
++  const defineProperty = Object.defineProperty;
 +  // eslint-disable-next-line no-restricted-globals
++  const global = globalThis;
++  const flushPendingPayloads = async () => {
++    // Chrome only accepts calls to the raw binding once its assignment returned.
++    await undefined;
++    for (let i = 0; i < pendingPayloads.length; i++) binding(pendingPayloads[i]);
++    pendingPayloads.length = 0;
++  };
++  defineProperty(global, bindingName, {
++    configurable: true,
++    enumerable: true,
++    get: () => wrapper,
++    set: (rawBinding: unknown) => {
++      if (typeof rawBinding !== 'function') return;
++      binding = rawBinding;
++      defineProperty(global, bindingName, {
++        __proto__: null,
++        value: wrapper,
++        writable: true,
++        enumerable: true,
++        configurable: true,
++      });
++      flushPendingPayloads();
++    },
++  });
 +}
 +
 +export function takeBindingHandle(arg: { name: string; seq: number }) {
@@ -48278,7 +48462,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    stop() {
-@@ -77,26 +78,22 @@
+@@ -77,26 +78,25 @@
    }
  
    async resetForReuse() {
@@ -48301,6 +48485,9 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      this._eventListeners = [
        eventsHelper.addEventListener(this._context, BrowserContext.Events.Page, this._onPage.bind(this)),
 -      eventsHelper.addEventListener(this._context, BrowserContext.Events.FrameAttached, frame => this._annotateFrameHierarchy(frame)),
++      eventsHelper.addEventListener(this._context, BrowserContext.Events.FrameAttached, frame =>
++        this._annotateFrameHierarchy(frame),
++      ),
      ];
 -
 -    const { javaScriptEnabled } = this._context._options;
@@ -48311,7 +48498,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
    }
  
    dispose() {
-@@ -107,10 +104,10 @@
+@@ -107,10 +107,10 @@
      // Prepare expression synchronously.
      const needsHistoryReset = !!(frame as any)[kNeedsResetSymbol];
      (frame as any)[kNeedsResetSymbol] = false;
@@ -48324,7 +48511,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      } catch (e) {
        // If we fail to capture snapshot in this frame, we cannot rely on the snapshot index
        // being the same here and in snapshotter injected script.
-@@ -125,8 +122,7 @@
+@@ -125,8 +125,7 @@
      const snapshots = page.frames().map(async frame => {
        const data = await this._captureFrameSnapshot(frame, resetTargets);
        // Something went wrong -> bail out, our snapshots are best-efforty.
@@ -48334,7 +48521,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  
        const snapshot: FrameSnapshot = {
          callId,
-@@ -141,7 +137,7 @@
+@@ -141,7 +140,7 @@
          wallTime: data.wallTime,
          collectionTime: data.collectionTime,
          resourceOverrides: [],
@@ -48343,7 +48530,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        };
        for (const { url, content, contentType } of data.resourceOverrides) {
          if (typeof content === 'string') {
-@@ -160,23 +156,39 @@
+@@ -160,23 +159,39 @@
  
    private _onPage(page: Page) {
      // Annotate frame hierarchy so that snapshots could include frame ids.
@@ -48467,7 +48654,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      private _fakeBase: HTMLBaseElement;
      private _observer: MutationObserver;
      private _observedDocument: Document | undefined;
-@@ -103,116 +98,26 @@
+@@ -103,126 +98,20 @@
        this._nativeShadowRoot = window.ShadowRoot;
        this._nativeFirstChild = Object.getOwnPropertyDescriptor(window.Node.prototype, 'firstChild')!.get!;
        this._nativeNextSibling = Object.getOwnPropertyDescriptor(window.Node.prototype, 'nextSibling')!.get!;
@@ -48486,11 +48673,10 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 -      this._interceptNativeMethod(window.CSSGroupingRule.prototype, 'insertRule', invalidateCSSGroupingRule);
 -      this._interceptNativeMethod(window.CSSGroupingRule.prototype, 'deleteRule', invalidateCSSGroupingRule);
 -      this._interceptNativeGetter(window.CSSGroupingRule.prototype, 'cssRules', invalidateCSSGroupingRule);
-       this._interceptNativeSetter(window.StyleSheet.prototype, 'disabled', (sheet: StyleSheet) => {
+-      this._interceptNativeSetter(window.StyleSheet.prototype, 'disabled', (sheet: StyleSheet) => {
 -        if (sheet instanceof CSSStyleSheet)
 -          this._invalidateStyleSheet(sheet as CSSStyleSheet);
-+        if (sheet instanceof CSSStyleSheet) this._invalidateStyleSheet(sheet as CSSStyleSheet);
-       });
+-      });
 -      this._interceptNativeAsyncMethod(window.CSSStyleSheet.prototype, 'replace', (sheet: CSSStyleSheet) => this._invalidateStyleSheet(sheet));
 -
        this._fakeBase = document.createElement('base');
@@ -48577,18 +48763,18 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 -      });
 -    }
 -
-     private _interceptNativeSetter(obj: any, prop: string, cb: (thisObj: any, result: any) => void) {
-       const descriptor = Object.getOwnPropertyDescriptor(obj, prop)!;
-       Object.defineProperty(obj, prop, {
-         ...descriptor,
+-    private _interceptNativeSetter(obj: any, prop: string, cb: (thisObj: any, result: any) => void) {
+-      const descriptor = Object.getOwnPropertyDescriptor(obj, prop)!;
+-      Object.defineProperty(obj, prop, {
+-        ...descriptor,
 -        set: function(value: any) {
-+        set: function (value: any) {
-           const result = descriptor.set!.call(this, value);
-           cb(this, value);
-           return result;
-@@ -221,8 +126,7 @@
-     }
- 
+-          const result = descriptor.set!.call(this, value);
+-          cb(this, value);
+-          return result;
+-        },
+-      });
+-    }
+-
      private _handleMutations(list: MutationRecord[]) {
 -      for (const mutation of list)
 -        ensureCachedData(mutation.target).attributesCached = undefined;
@@ -48596,7 +48782,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
  
      private _ensureObservingCurrentDocument() {
-@@ -230,50 +134,41 @@
+@@ -230,50 +119,41 @@
        // a popup reusing its initial about:blank document), leaving our observers
        // and listeners bound to the stale one. Re-attach on swap.
        // https://github.com/microsoft/playwright/issues/40895
@@ -48667,7 +48853,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
      }
  
      markIframe(iframeElement: HTMLIFrameElement | HTMLFrameElement, frameId: string) {
-@@ -281,14 +176,11 @@
+@@ -281,14 +161,11 @@
      }
  
      resetHistory() {
@@ -48683,7 +48869,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          }
          for (let child = this._nativeFirstChild.call(node); child; child = this._nativeNextSibling.call(child))
            visitNode(child);
-@@ -298,42 +190,38 @@
+@@ -298,42 +175,38 @@
      }
  
      private __sanitizeMetaAttribute(name: string, value: string, httpEquiv: string) {
@@ -48741,7 +48927,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        try {
          return new URL(url, base).href;
        } catch (e) {
-@@ -343,34 +231,22 @@
+@@ -343,34 +216,23 @@
  
      private _getSheetBase(sheet: CSSStyleSheet): string {
        let rootSheet = sheet;
@@ -48766,6 +48952,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
 -      } finally {
 -        this._readingStyleSheet = false;
 -      }
++      if (sheet.disabled) return '';
 +      const rules: string[] = [];
 +      for (const rule of sheet.cssRules) rules.push(rule.cssText);
 +      return rules.join('\n');
@@ -48783,7 +48970,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
        let nodeCounter = 0;
        let shadowDomNesting = 0;
        let headNesting = 0;
-@@ -381,35 +257,28 @@
+@@ -381,35 +243,28 @@
  
        const definedCustomElements = new Set<string>();
  
@@ -48826,7 +49013,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  
          const data = ensureCachedData(node);
          const values: any[] = [];
-@@ -421,10 +290,9 @@
+@@ -421,10 +276,9 @@
            values.push(value);
          };
  
@@ -48839,7 +49026,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
            nodeCounter += extraNodes;
            data.ref = [snapshotNumber, nodeCounter++];
            data.cached = values;
-@@ -440,8 +308,7 @@
+@@ -440,8 +294,7 @@
          if (nodeName === 'STYLE') {
            const sheet = (node as HTMLStyleElement).sheet;
            let cssText: string | undefined;
@@ -48849,7 +49036,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
            cssText = cssText || node.textContent || '';
            expectValue(cssText);
            // Compensate for the extra 'cssText' text node.
-@@ -470,8 +337,7 @@
+@@ -470,12 +323,15 @@
            }
          };
  
@@ -48859,7 +49046,16 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
  
          if (nodeType === Node.ELEMENT_NODE) {
            const element = node as Element;
-@@ -501,13 +367,17 @@
+-          if (element.localName.includes('-') && window.customElements?.get(element.localName))
++          if (
++            element.localName.includes('-') &&
++            element.matches(':defined') &&
++            Object.getPrototypeOf(element) === HTMLElement.prototype
++          )
+             definedCustomElements.add(element.localName);
+           if (nodeName === 'INPUT' || nodeName === 'TEXTAREA') {
+             const value = (element as HTMLInputElement).value;
+@@ -501,13 +357,17 @@
                left: boundingRect.left,
                top: boundingRect.top,
                right: boundingRect.right,
@@ -48879,7 +49075,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
              const value = 'true';
              expectValue(kPopoverOpenAttribute);
              expectValue(value);
-@@ -549,17 +419,13 @@
+@@ -549,17 +409,13 @@
          }
          for (let child = this._nativeFirstChild.call(node); child; child = this._nativeNextSibling.call(child))
            visitChild(child);
@@ -48901,7 +49097,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
            expectValue(kEndOfList);
          }
  
-@@ -592,34 +458,24 @@
+@@ -592,34 +448,24 @@
  
          // We can skip attributes comparison because nothing else has changed,
          // and mutation observer didn't tell us about the attributes.
@@ -48946,7 +49142,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
              expectValue(name);
              expectValue(value);
              attrs[name] = value;
-@@ -627,23 +483,24 @@
+@@ -627,23 +473,24 @@
            expectValue(kEndOfList);
          }
  
@@ -48979,7 +49175,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          };
        };
  
-@@ -668,9 +525,8 @@
+@@ -668,9 +515,8 @@
          collectionTime: 0,
        };
  
@@ -48991,7 +49187,7 @@ diff -ruN -x protocol.yml --minimal playwright/packages/playwright-core/src/serv
          const content = this._updateLinkStyleSheetTextIfNeeded(sheet, snapshotNumber);
          if (content === undefined) {
            // Unable to capture stylesheet contents.
-@@ -678,12 +534,17 @@
+@@ -678,12 +524,17 @@
          }
          const base = this._getSheetBase(sheet);
          const url = removeHash(this._resolveUrl(base, sheet.href!));
