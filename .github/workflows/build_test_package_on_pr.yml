@@ -114,6 +114,7 @@ jobs:
           path: artifacts/*.tgz
 
   # Commits patchright.patch to the PR branch, so squash merges dont need a separate Patch-Comparison commit.
+  # The commit triggers no workflows, so mirror_pr_checks.yml mirrors the check results of the tested commit onto it.
   # SECURITY: This job has write access, so it must never execute PR code. The patch artifact is only handled as data.
   commit-patch-file:
     name: "​" # NOTE: Were using a zero-width space to save some visual clutter in the GitHub Pull Request UI
