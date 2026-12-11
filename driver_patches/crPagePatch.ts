@@ -346,12 +346,15 @@ export function patchCRPage(project: Project) {
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
 		}
-		const functionBindings = this._page.allBindings().filter(binding => binding.noGlobal);
+		// Init scripts create the bridges of their function bindings when the document starts, and keep them alive for 5 seconds.
+		const initScripts = [...this._page.browserContext.initScripts, ...this._page.initScripts];
+		const functionBindings = this._page.allBindings().filter(binding => binding.noGlobal && initScripts.some(script => script.source.includes(binding.name)));
 		if (this._page.allBindings().length) {
 			try {
 				const context = await this._page.frameManager.frame(framePayload.id)._context('main');
+				const deadline = Date.now() + 5000;
 				for (const binding of functionBindings)
-					binding.dispatchFunction(this._page, context).catch(() => {});
+					binding.dispatchFunction(this._page, context, () => Date.now() > deadline, true).catch(() => {});
 			} catch { }
 		}
 		// ensuring execution context

@@ -21,7 +21,10 @@ export function patchJavascript(project: Project) {
 	javascriptSourceFile.getClassOrThrow("ExecutionContext").addMethod({
 		name: "findFunctions",
 		isAsync: true,
-		parameters: [{ name: "name", type: "string" }],
+		parameters: [
+			{ name: "name", type: "string" },
+			{ name: "searchHeap", type: "boolean" },
+		],
 		returnType: "Promise<JSHandle[]>",
 		statements: `
 			const utilityScript = await this._utilityScript();
@@ -29,7 +32,8 @@ export function patchJavascript(project: Project) {
 			if (callback._objectId)
 				return [callback];
 			callback.dispose();
-			if (!this.delegate.findFunctions)
+			// Only init scripts create bridges outside of the utility script, which have to be searched in the heap.
+			if (!searchHeap || !this.delegate.findFunctions)
 				return [];
 			return this.raceAgainstContextDestroyed(this.delegate.findFunctions(this, name));
 		`,
@@ -52,11 +56,30 @@ export function patchJavascript(project: Project) {
 	evaluateExpressionFunction
 		.getParameterOrThrow("options")
 		.setType("{ returnByValue?: boolean, isFunction?: boolean, userGesture?: boolean }");
-	assertDefined(
+	const callUtilityScriptCall = assertDefined(
 		evaluateExpressionFunction
 			.getDescendantsOfKind(SyntaxKind.CallExpression)
 			.find(call => call.getExpression().getText() === "context._callUtilityScript"),
-	).addArgument("options.userGesture");
+	);
+	callUtilityScriptCall.addArgument("options.userGesture");
+	const callUtilityScriptText = callUtilityScriptCall.getText();
+	const callUtilityScriptStatement = callUtilityScriptCall
+		.getFirstAncestorByKindOrThrow(SyntaxKind.ReturnStatement)
+		.replaceWithText("return await evaluation;");
+	callUtilityScriptStatement.getParentIfKindOrThrow(SyntaxKind.Block).insertStatements(
+		callUtilityScriptStatement.getChildIndex(),
+		`
+		const evaluation = ${callUtilityScriptText};
+		// Functions passed as arguments are exposed through bridges, which this context creates once it evaluates.
+		const page = context.attribution.page;
+		if (page && context.attribution.frame) {
+			let evaluated = false;
+			evaluation.then(() => evaluated = true, () => evaluated = true);
+			for (const [, name] of JSON.stringify(args).matchAll(/"fn":"(f[0-9a-f]{32})"/g))
+				page.getBinding(name)?.dispatchFunction(page, context, () => evaluated, false).catch(() => {});
+		}
+	`,
+	);
 
 	// -- _utilityScript Method --
 	// Workers have no isolated world, and page code could redefine globalThis there, so use the script's this instead.

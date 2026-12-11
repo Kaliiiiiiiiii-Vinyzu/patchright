@@ -26,36 +26,40 @@ export function patchFrameSelectors(project: Project) {
 	const frameSelectorsClass = frameSelectorsSourceFile.getClassOrThrow("FrameSelectors");
 
 	// -- _hasClosedShadowRoots Method --
-	frameSelectorsClass.addMethod({ name: "_hasClosedShadowRoots", isAsync: true });
-	frameSelectorsClass.getMethodOrThrow("_hasClosedShadowRoots").setBodyText(`
-		const client = this.frame._page.delegate._sessionForFrame(this.frame)._client as any;
-		if (!client._closedShadowRoots) {
-			const cache = client._closedShadowRoots = { generation: 0, result: undefined as boolean | undefined };
-			const invalidate = () => {
-				cache.generation++;
-				cache.result = undefined;
-			};
-			for (const event of ["DOM.documentUpdated", "DOM.setChildNodes", "DOM.childNodeInserted", "DOM.childNodeRemoved", "DOM.childNodeCountUpdated", "DOM.shadowRootPushed", "DOM.shadowRootPopped"])
-				client.on(event, invalidate);
-		}
-		const cache = client._closedShadowRoots;
-		if (cache.result !== undefined)
-			return cache.result;
-		const generation = cache.generation;
-		const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
-		let result = false;
-		const nodes = [root];
-		while (nodes.length && !result) {
-			const node = nodes.pop()!;
-			result = !!node.shadowRoots?.some(root => root.shadowRootType === "closed");
-			nodes.push(...node.children || [], ...node.shadowRoots || []);
-			if (node.contentDocument)
-				nodes.push(node.contentDocument);
-		}
-		if (generation === cache.generation)
-			cache.result = result;
-		return result;
-	`);
+	frameSelectorsClass.addMethod({
+		name: "_hasClosedShadowRoots",
+		parameters: [{ name: "root", type: "Protocol.DOM.Node" }],
+		statements: `
+			let result = false;
+			const nodes = [root];
+			while (nodes.length && !result) {
+				const node = nodes.pop()!;
+				result = !!node.shadowRoots?.some(root => root.shadowRootType === "closed");
+				nodes.push(...node.children || [], ...node.shadowRoots || []);
+			}
+			return result;
+		`,
+	});
+
+	// -- _describeClosedShadowRoots Method --
+	frameSelectorsClass.addMethod({
+		name: "_describeClosedShadowRoots",
+		isAsync: true,
+		parameters: [{ name: "scope", type: "ElementHandle", hasQuestionToken: true }],
+		statements: `
+			// Describes the scope, or the document, when it contains closed shadow roots.
+			const client = this.frame._page.delegate._sessionForFrame(this.frame)._client;
+			const handle = scope || await this.frame.evaluateExpressionHandle(nullProgress, "document", { world: "utility" });
+			try {
+				// Unlike DOM.getDocument, DOM.describeNode does not make the DOM agent track every node and its mutations.
+				const describedScope = await client.send("DOM.describeNode", { objectId: handle._objectId, depth: -1, pierce: true });
+				return this._hasClosedShadowRoots(describedScope.node) ? describedScope : undefined;
+			} finally {
+				if (!scope)
+					handle.dispose();
+			}
+		`,
+	});
 
 	// Keep upstream's multi-frame resolution and handle/value semantics for closed shadow roots.
 	const callOnSelectorInternalMethod = frameSelectorsClass.getMethodOrThrow("_callOnSelectorInternal");
@@ -88,8 +92,8 @@ export function patchFrameSelectors(project: Project) {
 		.map(s => s.getText())
 		.join("\n");
 	getResultFunction.setBodyText(`
-		const elements = !scope && await frame.selectors._hasClosedShadowRoots()
-			? await frame.querySelectorAll(nullProgress, stringifySelector(info.parsed)) : undefined;
+		const describedScope = !scope ? await frame.selectors._describeClosedShadowRoots() : undefined;
+		const elements = describedScope ? await frame.querySelectorAll(nullProgress, stringifySelector(info.parsed), undefined, describedScope) : undefined;
 		try {
 			${getResultBody}
 		} finally {
@@ -154,8 +158,8 @@ export function patchFrameSelectors(project: Project) {
 		.map(s => s.getText())
 		.join("\n");
 	queryFunction.setBodyText(`
-		const elements = await frame.selectors._hasClosedShadowRoots()
-			? await frame.querySelectorAll(nullProgress, stringifySelector(info.parsed), scope) : undefined;
+		const describedScope = await frame.selectors._describeClosedShadowRoots(scope);
+		const elements = describedScope ? await frame.querySelectorAll(nullProgress, stringifySelector(info.parsed), scope, describedScope) : undefined;
 		try {
 			${queryBody}
 		} finally {
@@ -222,48 +226,25 @@ export function patchFrameSelectors(project: Project) {
 		`,
 	});
 
-	// -- _findElementPositionInDomTree Method --
+	// -- _getNodePositions Method --
 	frameSelectorsClass.addMethod({
-		name: "_findElementPositionInDomTree",
-		isAsync: true,
+		name: "_getNodePositions",
 		parameters: [
-			{ name: "element", type: "{ backendNodeId: number }" },
-			{ name: "queryingElement", type: "Protocol.DOM.Node" },
-			{ name: "context", type: "FrameExecutionContext" },
-			{ name: "currentIndex", type: "string" },
+			{ name: "node", type: "Protocol.DOM.Node" },
+			{ name: "positions", type: "Map<number, string>", initializer: "new Map()" },
+			{ name: "position", type: "string", initializer: '""' },
 		],
+		statements: `
+			// Index every node by its children indexes, like a search tree index
+			positions.set(node.backendNodeId, position);
+			for (const [index, child] of (node.children || []).entries())
+				this._getNodePositions(child, positions, position + "." + index);
+			// For shadow roots, we dont have to append its index because patchright treats them like they dont exist
+			for (const shadowRoot of node.shadowRoots || []) {
+				for (const [index, child] of (shadowRoot.children || []).entries())
+					this._getNodePositions(child, positions, position + "." + index);
+			}
+			return positions;
+		`,
 	});
-	const findElementPositionInDomTreeMethod = frameSelectorsClass.getMethodOrThrow("_findElementPositionInDomTree");
-	findElementPositionInDomTreeMethod.setBodyText(`
-		// Get Element Position in DOM Tree by Indexing it via their children indexes, like a search tree index
-		// Check if backendNodeId matches, if so, return currentIndex
-		if (element.backendNodeId === queryingElement.backendNodeId)
-			return currentIndex;
-
-		// Iterating through children of queryingElement
-		for (const [childrenNodeIndex, child] of (queryingElement.children || []).entries()) {
-			// Further querying the child recursively and appending the children index to the currentIndex
-			const childIndex = await this._findElementPositionInDomTree(element, child, context, currentIndex + "." + childrenNodeIndex.toString());
-			if (childIndex !== null) return childIndex;
-		}
-
-		for (const shadowRoot of queryingElement.shadowRoots || []) {
-			// For CSRs, we dont have to append its index because patchright treats CSRs like they dont exist
-			if (shadowRoot.shadowRootType === "closed" && shadowRoot.backendNodeId && !shadowRoot.children) {
-				// Resolve the CDP client for the current context so closed shadow roots can be traversed safely.
-				const client = context.frame._page.delegate._sessionForFrame(context.frame)._client;
-				const describedShadowRoot = await client.send("DOM.describeNode", { backendNodeId: shadowRoot.backendNodeId, depth: -1, pierce: true });
-				if (describedShadowRoot && describedShadowRoot.node) {
-					const childIndex = await this._findElementPositionInDomTree(element, describedShadowRoot.node, context, currentIndex);
-					if (childIndex !== null) return childIndex;
-				}
-			}
-			// Traverse into shadow root children (open and closed) to properly position elements inside shadow DOMs
-			for (const [shadowChildIndex, shadowChild] of (shadowRoot.children || []).entries()) {
-				const childIndex = await this._findElementPositionInDomTree(element, shadowChild, context, currentIndex + "." + shadowChildIndex.toString());
-				if (childIndex !== null) return childIndex;
-			}
-		}
-		return null;
-	`);
 }
