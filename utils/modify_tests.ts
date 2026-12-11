@@ -38,7 +38,7 @@ const FIXMES: [Fixme, string[]][] = [
 	// Console domain disabled
 	// prettier-ignore
 	[CONSOLE, [
-		"BC-032", "BC-033", "BC-034", "BC-035", "BC-036", "CL-017", "CL-081", "CR-025", "CR-026", "CR-040", "CR-043", "DV-019", "EE-001",
+		"BC-032", "BC-033", "BC-034", "BC-035", "BC-036", "CD-054", "CL-017", "CL-081", "CR-025", "CR-026", "CR-040", "CR-043", "CR-048", "DV-019", "EE-001",
 		"EE-002", "EE-003", "FC-026", "GE-008", "IN-042", "IS-011", "JH-020", "LC-010", "NA-073", "NA-085", "OO-024", "PA-016", "RO-157",
 		"RO-158", "RO-159", "SS-061", "SS-062", "SS-063", "TR-039", "TR-040", "TR-041", "TV-014", "TV-015", "TV-016", "TV-017", "TV-018",
 		"TV-090", "TV-091", "TZ-006", "WA-024", "WA-025", "WO-029",
@@ -141,10 +141,10 @@ const WORKAROUNDS: Record<string, [from: string, to: string][]> = {
 	// The trace records the inserted isolatedContext option as an evaluate param.
 	"tests/library/trace-viewer.spec.ts": [
 		[
-			'    \'arg:{"a":"paramA","b":4}\',\n    \'value:"return paramA"\'',
-			'    \'arg:{"a":"paramA","b":4}\',\n    \'isolatedContext:false\',\n    \'value:"return paramA"\'',
+			"    'isFunction:true',\n    'value:\"return paramA\"'",
+			"    'isFunction:true',\n    'isolatedContext:false',\n    'value:\"return paramA\"'",
 		],
-		["    'arg:null',\n    'value:2'", "    'arg:null',\n    'isolatedContext:false',\n    'value:2'"],
+		["    'isFunction:true',\n    'value:2'", "    'isFunction:true',\n    'isolatedContext:false',\n    'value:2'"],
 	],
 };
 

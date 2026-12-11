@@ -13,6 +13,7 @@ export function patchFrames(project: Project) {
 		{ moduleSpecifier: "./chromium/crExecutionContext", namedImports: ["CRExecutionContext"] },
 		{ moduleSpecifier: "./dom", namedImports: ["FrameExecutionContext"] },
 		{ moduleSpecifier: "./chromium/crConnection", namedImports: ["CRSession"], isTypeOnly: true },
+		{ moduleSpecifier: "./chromium/protocol", namedImports: ["Protocol"], isTypeOnly: true },
 	]);
 
 	// ------- FrameManager Class -------
@@ -147,11 +148,17 @@ export function patchFrames(project: Project) {
 	// -- querySelectorAll Method --
 	const querySelectorAllMethod = frameClass.getMethodOrThrow("querySelectorAll");
 	querySelectorAllMethod.addParameter({ name: "scope", type: "dom.ElementHandle", hasQuestionToken: true });
+	// Callers that already described the scope pass it on, so it is not described twice.
+	querySelectorAllMethod.addParameter({
+		name: "describedScope",
+		type: "Protocol.DOM.describeNodeReturnValue",
+		hasQuestionToken: true,
+	});
 	querySelectorAllMethod.setBodyText(`
 		const continuePolling = Symbol("continuePolling");
 		let result;
 		try {
-			result = await this._retryWithoutProgress(progress, selector, {strict: null, performActionPreChecks: false, __patchrightInitialScope: scope}, async (result) => {
+			result = await this._retryWithoutProgress(progress, selector, {strict: null, performActionPreChecks: false, __patchrightInitialScope: scope, __patchrightDescribedScope: describedScope}, async (result) => {
 				if (!result || !result[0]) return [];
 				return Array.isArray(result[1]) ? result[1] : [];
 			}, 'returnAll', continuePolling);
@@ -424,7 +431,7 @@ export function patchFrames(project: Project) {
 			{ name: "selector", type: "string" },
 			{
 				name: "options",
-				type: "{ performActionPreChecks: boolean; strict?: boolean | null; state?: 'attached' | 'detached' | 'visible' | 'hidden'; noAutoWaiting?: boolean; __testHookNoAutoWaiting?: boolean; __patchrightWaitForSelector?: boolean; __patchrightInitialScope?: dom.ElementHandle; __patchrightSkipRetryLogWaiting?: boolean }",
+				type: "{ performActionPreChecks: boolean; strict?: boolean | null; state?: 'attached' | 'detached' | 'visible' | 'hidden'; noAutoWaiting?: boolean; __testHookNoAutoWaiting?: boolean; __patchrightWaitForSelector?: boolean; __patchrightInitialScope?: dom.ElementHandle; __patchrightSkipRetryLogWaiting?: boolean; __patchrightDescribedScope?: Protocol.DOM.describeNodeReturnValue }",
 			},
 			{
 				name: "action",
@@ -497,7 +504,23 @@ export function patchFrames(project: Project) {
 		const parsedSnapshot = (options as any).__patchrightWaitForSelector ? JSON.parse(JSON.stringify(resolved.info.parsed)) : null;
 		let currentScopingElements;
 		try {
-			currentScopingElements = await this._customFindElementsByParsed(resolved, client, utilityContext, initialScope, progress, resolved.info.parsed);
+			// Unlike DOM.getDocument, DOM.describeNode does not make the DOM agent track every node and its mutations.
+			const describedScope = options.__patchrightDescribedScope ?? await client.send("DOM.describeNode", { objectId: initialScope._objectId, depth: -1, pierce: true });
+			if (this.selectors._hasClosedShadowRoots(describedScope.node)) {
+				currentScopingElements = await this._customFindElementsByParsed(resolved, client, utilityContext, initialScope, progress, resolved.info.parsed, describedScope);
+			} else {
+				// Without closed shadow roots, the injected script finds all elements in document order.
+				const handles = await (initialScope as any)._evaluateHandleInUtility(([injected, node, { parsed, callId }]) => {
+					const elements = injected.querySelectorAll(parsed, node);
+					if (callId)
+						injected.markTargetElements(new Set(elements), callId);
+					return elements;
+				}, { parsed: resolved.info.parsed, callId: progress.metadata.id });
+				const properties = await handles.internalGetProperties().finally(() => handles.dispose());
+				currentScopingElements = [...properties.values()].map(property => property.asElement()).filter(Boolean);
+				for (const element of currentScopingElements)
+					element.parentNode = initialScope;
+			}
 		} catch (e) {
 			if ("JSHandles can be evaluated only in the context they were created!" === e.message)
 				return continuePolling;
@@ -893,10 +916,10 @@ export function patchFrames(project: Project) {
 		};
 		if (typeof (taskData as any)?.expression === "string") {
 			const promise = this.retryWithProgressAndBackoff(progress, async (progress, continuePolling) => {
-				const resolved = await progress.race(this.selectors.callOnSelector({ ...target, mainWorld: options.mainWorld, markTargets: "first" }, ({ injected, elements }, { callbackText, taskData }) => {
+				const resolved = await progress.race(this.selectors.callOnSelector({ ...target, mainWorld: options.mainWorld, markTargets: "first" }, async ({ injected, elements }, { callbackText, taskData }) => {
 					const callback = injected.eval(callbackText) as ElementCallback<T, R>;
 					const element = elements[0];
-					const value = callback(injected, element, taskData);
+					const value = await callback(injected, element, taskData);
 					if (!value)
 						return { success: false };
 					const log = "  locator resolved to " + injected.previewNode(element);
@@ -1119,6 +1142,7 @@ export function patchFrames(project: Project) {
 			{ name: "documentScope", type: "dom.ElementHandle" },
 			{ name: "progress", type: "Progress" },
 			{ name: "parsed", type: "ParsedSelector" },
+			{ name: "describedDocumentScope", type: "Protocol.DOM.describeNodeReturnValue" },
 		],
 	});
 	const customFindElementsByParsedMethod = frameClass.getMethodOrThrow("_customFindElementsByParsed");
@@ -1146,15 +1170,16 @@ export function patchFrames(project: Project) {
 				currentScopingElements = [currentScopingElements.at(partNth)];
 				continue;
 			} else if (part.name === "internal:or") {
-				var orredElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed);
+				var orredElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed, describedDocumentScope);
 				elements = [...currentScopingElements, ...orredElements];
 			} else if (part.name == "internal:and") {
-				var andedElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed);
+				var andedElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed, describedDocumentScope);
 				const backendNodeIds = new Set(andedElements.map(elem => elem.backendNodeId));
 				elements = currentScopingElements.filter(elem => backendNodeIds.has(elem.backendNodeId));
 			} else {
 				for (const scope of currentScopingElements) {
-					const describedScope = await client.send("DOM.describeNode", {
+					// The document scope was already described when checking it for closed shadow roots.
+					const describedScope = scope === documentScope ? describedDocumentScope : await client.send("DOM.describeNode", {
 						objectId: scope._objectId,
 						depth: -1,
 						pierce: true
@@ -1219,6 +1244,7 @@ export function patchFrames(project: Project) {
 						}
 					);
 					queryGroups.push({ handles: rootHandles, parentNode: scope });
+					const nodePositions = this.selectors._getNodePositions(describedScope.node);
 
 					// Querying and Sorting the elements by their backendNodeId
 					for (const { handles, parentNode } of queryGroups) {
@@ -1232,9 +1258,9 @@ export function patchFrames(project: Project) {
 								}
 								// For other Functions/Utilities
 								element.parentNode = parentNode;
-								const resolvedElement = await client.send("DOM.describeNode", { objectId: element._objectId, depth: -1 });
+								const resolvedElement = await client.send("DOM.describeNode", { objectId: element._objectId, depth: 0 });
 								element.backendNodeId = resolvedElement.node.backendNodeId;
-								element.nodePosition = await this.selectors._findElementPositionInDomTree(element, describedScope.node, context, "");
+								element.nodePosition = nodePositions.get(element.backendNodeId) ?? null;
 								element.nodePositionScopeIsDocument = describedScope.node.nodeName === "#document";
 								elements.push(element);
 							}

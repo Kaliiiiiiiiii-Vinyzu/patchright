@@ -84,20 +84,6 @@ export function patchCRNetworkManager(project: Project) {
 		}
 	`,
 	);
-	// Guard null page delegate when resolving synthetic main-frame id.
-	onRequestHandlerMethodBody.getStatements().forEach(statement => {
-		if (
-			statement
-				.getText()
-				.includes("if (!frame && this._page && requestWillBeSentEvent.frameId === (this._page?.delegate)._targetId)")
-		)
-			statement.replaceWithText(`
-				const pageDelegate = this._page?.delegate;
-				if (!frame && pageDelegate && requestWillBeSentEvent.frameId === pageDelegate._targetId) {
-					frame = this._page.frameManager.frameAttached(requestWillBeSentEvent.frameId, null);
-				}
-			`);
-	});
 	const provisionalHeadersStatement = assertDefined(
 		onRequestHandlerMethod
 			.getDescendantsOfKind(SyntaxKind.IfStatement)

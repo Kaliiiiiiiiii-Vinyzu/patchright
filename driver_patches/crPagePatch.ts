@@ -36,7 +36,9 @@ export function patchCRPage(project: Project) {
 
 	// Sync request interception without an unhandled rejection.
 	const updateRequestInterceptionStatement = assertDefined(
-		crPageConstructor.getStatements().find(statement => statement.getText() === "this.updateRequestInterception();"),
+		crPageConstructor
+			.getStatements()
+			.find(statement => statement.getText() === "void this.updateRequestInterception();"),
 	);
 	updateRequestInterceptionStatement.replaceWithText("this.updateRequestInterception().catch(() => {});");
 	const initializePageStatement = assertDefined(
@@ -245,17 +247,10 @@ export function patchCRPage(project: Project) {
 	`);
 	const onDialogMethod = frameSessionClass.getMethodOrThrow("_onDialog");
 	const missingDialogFrameStatement = assertDefined(
-		onDialogMethod
-			.getStatements()
-			.find(statement => statement.getText().includes("!this._page.frameManager.frame(this._targetId)")),
+		onDialogMethod.getStatements().find(statement => statement.getText().includes("!this._localRoot()")),
 	);
 	missingDialogFrameStatement.replaceWithText(
-		missingDialogFrameStatement
-			.getText()
-			.replace(
-				"!this._page.frameManager.frame(this._targetId)",
-				"!this._page.frameManager.frame(this._targetId) && !this._isMainFrame()",
-			),
+		missingDialogFrameStatement.getText().replace("!this._localRoot()", "!this._localRoot() && !this._isMainFrame()"),
 	);
 
 	// -- _initBinding Method --
@@ -307,7 +302,7 @@ export function patchCRPage(project: Project) {
 		if (event.name !== "load")
 		  return;
 		// ensuring execution context
-		try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
+		try { await this._localRoot()._context("utility") } catch { };
 	`);
 
 	// -- _eventBelongsToStaleFrame Method --
@@ -345,25 +340,25 @@ export function patchCRPage(project: Project) {
 			// Restored out-of-process iframes attach before the main frame commit removes them, so attach them again.
 			for (const childSession of this._childSessions) {
 				const childFrameTree = await childSession._client._sendMayFail('Page.getFrameTree');
-				const parentFrameId = childFrameTree?.frameTree.frame.parentId;
-				if (!parentFrameId || this._page.frameManager.frame(childSession._targetId) || !this._page.frameManager.frame(parentFrameId))
-					continue;
-				this._page.frameManager.frameAttached(childSession._targetId, parentFrameId);
-				childSession._handleFrameTree(childFrameTree.frameTree, []);
+				if (childFrameTree && !childSession._localRoot())
+					childSession._handleLocalRootFrameTree(childFrameTree.frameTree, []);
 			}
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
 		}
-		const functionBindings = this._page.allBindings().filter(binding => binding.noGlobal);
+		// Init scripts create the bridges of their function bindings when the document starts, and keep them alive for 5 seconds.
+		const initScripts = [...this._page.browserContext.initScripts, ...this._page.initScripts];
+		const functionBindings = this._page.allBindings().filter(binding => binding.noGlobal && initScripts.some(script => script.source.includes(binding.name)));
 		if (this._page.allBindings().length) {
 			try {
 				const context = await this._page.frameManager.frame(framePayload.id)._context('main');
+				const deadline = Date.now() + 5000;
 				for (const binding of functionBindings)
-					binding.dispatchFunction(this._page, context).catch(() => {});
+					binding.dispatchFunction(this._page, context, () => Date.now() > deadline, true).catch(() => {});
 			} catch { }
 		}
 		// ensuring execution context
-		try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
+		try { await this._localRoot()._context("utility") } catch { };
 	`);
 
 	// -- _onExecutionContextCreated Method --
