@@ -17,8 +17,10 @@ export function patchPage(project: Project) {
 	// Add the custom import and comment at the start of the file
 	pageSourceFile.addImportDeclaration({
 		moduleSpecifier: "./pageBinding",
-		namedImports: ["createPageBindingScript", "deliverBindingResult"],
+		namedImports: ["createPageBindingScript", "deliverBindingResult", "parseBindingArgument"],
 	});
+	// Binding payloads use the old serialization format of pageBinding.ts.
+	pageSourceFile.getImportDeclarationOrThrow("@injected/bindingsController").setModuleSpecifier("./pageBinding");
 
 	// ------- Page Class -------
 	const pageClass = pageSourceFile.getClassOrThrow("Page");
@@ -219,7 +221,7 @@ export function patchPage(project: Project) {
 
 					if (!Array.isArray(serializedArgs))
 						throw new Error(\`serializedArgs is not an array. This can happen when Array.prototype.toJSON is defined incorrectly\`);
-					const args = serializedArgs.map(a => parseEvaluationResultValue(a));
+					const args = serializedArgs.map(a => parseBindingArgument(a));
 					const result = await binding.playwrightFunction({ frame: context.frame, page, context: page.browserContext }, ...args);
 					await deliver({ name, seq, result });
 				} catch (error) {

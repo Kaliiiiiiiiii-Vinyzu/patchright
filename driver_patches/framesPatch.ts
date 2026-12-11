@@ -893,10 +893,10 @@ export function patchFrames(project: Project) {
 		};
 		if (typeof (taskData as any)?.expression === "string") {
 			const promise = this.retryWithProgressAndBackoff(progress, async (progress, continuePolling) => {
-				const resolved = await progress.race(this.selectors.callOnSelector({ ...target, mainWorld: options.mainWorld, markTargets: "first" }, ({ injected, elements }, { callbackText, taskData }) => {
+				const resolved = await progress.race(this.selectors.callOnSelector({ ...target, mainWorld: options.mainWorld, markTargets: "first" }, async ({ injected, elements }, { callbackText, taskData }) => {
 					const callback = injected.eval(callbackText) as ElementCallback<T, R>;
 					const element = elements[0];
-					const value = callback(injected, element, taskData);
+					const value = await callback(injected, element, taskData);
 					if (!value)
 						return { success: false };
 					const log = "  locator resolved to " + injected.previewNode(element);

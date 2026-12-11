@@ -173,3 +173,4 @@ playwright/
 # Agents
 AGENTS.md
 .agents/
+.claude/

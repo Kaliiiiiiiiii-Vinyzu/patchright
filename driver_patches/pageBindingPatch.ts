@@ -123,6 +123,9 @@ export function patchPageBinding(project: Project) {
 		export function createPageBindingScript(name: string, needsHandle: boolean) {
 			return \`(\${addPageBinding.toString()})(\${JSON.stringify(name)}, \${needsHandle}, (\${source})())\`;
 		}
+
+		// The page serializes binding arguments with the old serializers, so parse them with those too.
+		export const { parseEvaluationResultValue: parseBindingArgument } = source();
 	`;
 
 	project.createSourceFile("packages/playwright-core/src/server/pageBinding.ts", pageBindingSourceContent, {

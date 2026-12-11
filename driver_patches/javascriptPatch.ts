@@ -37,16 +37,16 @@ export function patchJavascript(project: Project) {
 
 	// A user gesture activates the page (navigator.userActivation), so only user-requested evaluations pass one down.
 	executionContextDelegateInterface
-		.getMethodOrThrow("evaluateWithArguments")
+		.getMethodOrThrow("callFunction")
 		.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
-	const evaluateWithArgumentsMethod = javascriptSourceFile
+	const callUtilityScriptMethod = javascriptSourceFile
 		.getClassOrThrow("ExecutionContext")
-		.getMethodOrThrow("_evaluateWithArguments");
-	evaluateWithArgumentsMethod.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
+		.getMethodOrThrow("_callUtilityScript");
+	callUtilityScriptMethod.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
 	assertDefined(
-		evaluateWithArgumentsMethod
+		callUtilityScriptMethod
 			.getDescendantsOfKind(SyntaxKind.CallExpression)
-			.find(call => call.getExpression().getText() === "this.delegate.evaluateWithArguments"),
+			.find(call => call.getExpression().getText() === "this.delegate.callFunction"),
 	).addArgument("userGesture");
 	const evaluateExpressionFunction = javascriptSourceFile.getFunctionOrThrow("evaluateExpression");
 	evaluateExpressionFunction
@@ -55,7 +55,7 @@ export function patchJavascript(project: Project) {
 	assertDefined(
 		evaluateExpressionFunction
 			.getDescendantsOfKind(SyntaxKind.CallExpression)
-			.find(call => call.getExpression().getText() === "context._evaluateWithArguments"),
+			.find(call => call.getExpression().getText() === "context._callUtilityScript"),
 	).addArgument("options.userGesture");
 
 	// -- _utilityScript Method --

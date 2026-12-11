@@ -36,7 +36,9 @@ export function patchCRPage(project: Project) {
 
 	// Sync request interception without an unhandled rejection.
 	const updateRequestInterceptionStatement = assertDefined(
-		crPageConstructor.getStatements().find(statement => statement.getText() === "this.updateRequestInterception();"),
+		crPageConstructor
+			.getStatements()
+			.find(statement => statement.getText() === "void this.updateRequestInterception();"),
 	);
 	updateRequestInterceptionStatement.replaceWithText("this.updateRequestInterception().catch(() => {});");
 	const initializePageStatement = assertDefined(
@@ -245,17 +247,10 @@ export function patchCRPage(project: Project) {
 	`);
 	const onDialogMethod = frameSessionClass.getMethodOrThrow("_onDialog");
 	const missingDialogFrameStatement = assertDefined(
-		onDialogMethod
-			.getStatements()
-			.find(statement => statement.getText().includes("!this._page.frameManager.frame(this._targetId)")),
+		onDialogMethod.getStatements().find(statement => statement.getText().includes("!this._localRoot()")),
 	);
 	missingDialogFrameStatement.replaceWithText(
-		missingDialogFrameStatement
-			.getText()
-			.replace(
-				"!this._page.frameManager.frame(this._targetId)",
-				"!this._page.frameManager.frame(this._targetId) && !this._isMainFrame()",
-			),
+		missingDialogFrameStatement.getText().replace("!this._localRoot()", "!this._localRoot() && !this._isMainFrame()"),
 	);
 
 	// -- _initBinding Method --
@@ -307,7 +302,7 @@ export function patchCRPage(project: Project) {
 		if (event.name !== "load")
 		  return;
 		// ensuring execution context
-		try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
+		try { await this._localRoot()._context("utility") } catch { };
 	`);
 
 	// -- _eventBelongsToStaleFrame Method --
@@ -345,11 +340,8 @@ export function patchCRPage(project: Project) {
 			// Restored out-of-process iframes attach before the main frame commit removes them, so attach them again.
 			for (const childSession of this._childSessions) {
 				const childFrameTree = await childSession._client._sendMayFail('Page.getFrameTree');
-				const parentFrameId = childFrameTree?.frameTree.frame.parentId;
-				if (!parentFrameId || this._page.frameManager.frame(childSession._targetId) || !this._page.frameManager.frame(parentFrameId))
-					continue;
-				this._page.frameManager.frameAttached(childSession._targetId, parentFrameId);
-				childSession._handleFrameTree(childFrameTree.frameTree, []);
+				if (childFrameTree && !childSession._localRoot())
+					childSession._handleLocalRootFrameTree(childFrameTree.frameTree, []);
 			}
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'domcontentloaded');
 			this._page.frameManager.frameLifecycleEvent(framePayload.id, 'load');
@@ -363,7 +355,7 @@ export function patchCRPage(project: Project) {
 			} catch { }
 		}
 		// ensuring execution context
-		try { await this._page.frameManager.frame(this._targetId)._context("utility") } catch { };
+		try { await this._localRoot()._context("utility") } catch { };
 	`);
 
 	// -- _onExecutionContextCreated Method --

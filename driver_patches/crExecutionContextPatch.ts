@@ -80,11 +80,11 @@ export function patchCRExecutionContext(project: Project) {
 		`,
 	});
 
-	// -- evaluateWithArguments Method --
-	const evaluateWithArgumentsMethod = crExecutionContextClass.getMethodOrThrow("evaluateWithArguments");
-	evaluateWithArgumentsMethod.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
+	// -- callFunction Method --
+	const callFunctionMethod = crExecutionContextClass.getMethodOrThrow("callFunction");
+	callFunctionMethod.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
 	assertDefined(
-		evaluateWithArgumentsMethod
+		callFunctionMethod
 			.getDescendantsOfKind(SyntaxKind.PropertyAssignment)
 			.find(property => property.getName() === "userGesture"),
 	).setInitializer("userGesture");
