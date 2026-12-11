@@ -1,7 +1,7 @@
 name: Post Build Artifacts Comment
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- Never checks out or runs PR code, it only calls the GitHub API
     workflows: ["Build Test Package on PR"]
     types: [completed]
 

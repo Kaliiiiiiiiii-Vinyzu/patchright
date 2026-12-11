@@ -1,0 +1,58 @@
+name: Mirror PR Checks
+
+# The patch file commit of "Build Test Package on PR" becomes the PR head, but pushes with the GITHUB_TOKEN dont trigger workflows.
+# This mirrors the check results of the tested commit onto that head as commit statuses, so the PR merge box keeps showing them.
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- Never checks out or runs PR code, it only calls the GitHub API
+    workflows: ["Build Test Package on PR", "Patchright Chromium Tests", "GitHub Actions Security Analysis"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  statuses: write
+
+concurrency: # Every run mirrors all results, so queued runs must not overtake each other
+  group: mirror-pr-checks-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  mirror-checks:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Mirror Check Results onto PR Head
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { head_sha: testedSha, head_branch: headBranch } = context.payload.workflow_run;
+
+            const { data: [pullRequest] } = await github.rest.pulls.list({ owner, repo, head: `${owner}:${headBranch}`, state: 'open' });
+            if (!pullRequest)
+              return;
+
+            // Only mirror onto a head that is ahead of the tested commit by changes to patchright.patch, so the results still apply.
+            const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${testedSha}...${pullRequest.head.sha}` });
+            if (comparison.status !== 'ahead' || comparison.files.some(file => file.filename !== 'patchright.patch'))
+              return;
+
+            // Reruns and reopened PRs add runs for the same commit, so only the latest run of each workflow counts.
+            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, { owner, repo, head_sha: testedSha, event: 'pull_request', per_page: 100 });
+            const latestRuns = new Map(runs.sort((a, b) => a.run_number - b.run_number).map(run => [run.name, run]));
+
+            for (const run of latestRuns.values()) {
+              const succeeded = ['success', 'neutral', 'skipped'].includes(run.conclusion);
+              await github.rest.repos.createCommitStatus({
+                owner,
+                repo,
+                sha: pullRequest.head.sha,
+                context: run.name,
+                state: run.status !== 'completed' ? 'pending' : succeeded ? 'success' : 'failure',
+                target_url: run.html_url,
+                description: `Mirrored from ${testedSha.slice(0, 7)}, which only differs in patchright.patch`,
+              });
+            }
