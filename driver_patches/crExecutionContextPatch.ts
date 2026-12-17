@@ -1,4 +1,5 @@
-import type { Project } from "ts-morph";
+import { type Project, SyntaxKind } from "ts-morph";
+import { assertDefined } from "./utils.ts";
 
 // ------------------------------------
 // server/chromium/crExecutionContext.ts
@@ -78,4 +79,13 @@ export function patchCRExecutionContext(project: Project) {
 			}
 		`,
 	});
+
+	// -- callFunction Method --
+	const callFunctionMethod = crExecutionContextClass.getMethodOrThrow("callFunction");
+	callFunctionMethod.addParameter({ name: "userGesture", type: "boolean", hasQuestionToken: true });
+	assertDefined(
+		callFunctionMethod
+			.getDescendantsOfKind(SyntaxKind.PropertyAssignment)
+			.find(property => property.getName() === "userGesture"),
+	).setInitializer("userGesture");
 }

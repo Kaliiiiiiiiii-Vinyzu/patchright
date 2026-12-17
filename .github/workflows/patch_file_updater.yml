@@ -5,45 +5,47 @@ on:
     branches:
       - "main"
 
+permissions:
+  contents: read
+
 jobs:
-  patch-file-updater:
-    name: "Patchright Driver .Patch File Updater: Create and Commit Patch File Comparing"
+  create-patch-file:
+    name: "Patchright Driver .Patch File Updater: Create Patch File"
+    # Skip the bot's own commits. A step-level `exit 0` only ends that step, so this has to be a job condition.
+    if: ${{ !contains(github.event.head_commit.committer.name, 'github-actions') }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Configure Fast APT Mirror
-        uses: vegardit/fast-apt-mirror.sh@v1
+        uses: vegardit/fast-apt-mirror.sh@806c59276adfff2df420124ad5e4587f018c358a # 1.4.5
 
       - name: Setup Node v24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install NPM Dependencies
-        run: npm install
+        run: npm ci
 
-      - name: Get Commit Author and Message
-        id: get_commit_info
-        run: |
-          AUTHOR=$(git log -1 --pretty=format:'%an')
-          COMMIT_MESSAGE=$(git log -1 --pretty=format:'%s')
-          echo "author=$AUTHOR" >> $GITHUB_OUTPUT
-          echo "commit_message=$COMMIT_MESSAGE" >> $GITHUB_OUTPUT
-
-      - name: Skip if Commit is from GitHub Actions
-        if: contains(steps.get_commit_info.outputs.author, 'github-actions')
-        run: echo "Skipping action as the commit is from github-actions" && exit 0
+      # Separate from the install, so the token is never visible to npm install scripts.
+      - name: Resolve Playwright Version
+        id: playwright
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "version=$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)" >> "$GITHUB_OUTPUT"
 
       - name: Install Playwright Driver
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: |
-          response=$(curl --silent "https://api.github.com/repos/microsoft/playwright/releases/latest")
-          version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-          git clone https://github.com/microsoft/playwright --branch "$version"
+          git clone https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
           cd playwright
           npm ci
 
@@ -53,18 +55,43 @@ jobs:
           cd playwright
           git -C .. submodule update --init --recursive --remote patchright-nodejs
           cd .. && npm run patch
-          mv playwright patchright
-          mv playwright_not_patched playwright
 
       - name: Compare Directories and Create Patch File
-        run: |
-          echo "# NOTE: This patch file is generated automatically and is not used, it is only for documentation. The driver is actually patched using [patchright_driver_patch](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/blob/main/patchright_driver_patch.ts), see [the workflow](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/blob/main/.github/workflows/patch_file_updater.yml)" > patchright.patch
-          diff -ruN -x protocol.yml --minimal playwright patchright | sed -E 's/^(---|\+\+\+) .*/\1/' >> patchright.patch || true
+        run: utils/create_patch_file.sh
+
+      - name: Upload Patch File
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patchright-patch
+          path: patchright.patch
+
+  commit-patch-file:
+    name: "Patchright Driver .Patch File Updater: Commit Patch File"
+    needs: create-patch-file
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Download outside of the checkout, so the artifact cannot overwrite files like .git/config
+      - name: Download Patch File
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: patchright-patch
+          path: ${{ runner.temp }}
 
       - name: Commit and Push Patch File
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "[Patch-Comparison] Automatic Commit: ${{ steps.get_commit_info.outputs.commit_message }}"
-          branch: "main"
-          file_pattern: "patchright.patch"
-          skip_fetch: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv "$RUNNER_TEMP/patchright.patch" patchright.patch
+          git diff --quiet patchright.patch && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "[Patch-Comparison] Automatic Commit: $(git log -1 --pretty=format:'%s')" patchright.patch
+          gh auth setup-git
+          git push origin HEAD:main

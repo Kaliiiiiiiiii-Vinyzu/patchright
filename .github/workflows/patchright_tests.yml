@@ -22,6 +22,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
 jobs:
   run-patchright-tests:
     runs-on: ubuntu-latest
@@ -30,30 +33,37 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Configure Fast APT Mirror
-        uses: vegardit/fast-apt-mirror.sh@v1
+        uses: vegardit/fast-apt-mirror.sh@806c59276adfff2df420124ad5e4587f018c358a # 1.4.5
 
       - name: Setup Node v24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install NPM Dependencies
-        run: npm install
+        run: npm ci
+
+      # Separate from the install, so the token is never visible to npm install scripts.
+      - name: Resolve Playwright Version
+        id: playwright
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PLAYWRIGHT_VERSION: ${{ inputs.playwright_version || github.event.inputs.playwright_version }}
+        run: |
+          version=${INPUT_PLAYWRIGHT_VERSION:-$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)}
+          echo "version=v${version#v}" >> "$GITHUB_OUTPUT"
 
       - name: Install Playwright Driver
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: |
-          branch_version="${{ inputs.playwright_version || github.event.inputs.playwright_version }}"
-          if [ -z "$branch_version" ]; then
-            response=$(curl --silent "https://api.github.com/repos/microsoft/playwright/releases/latest")
-            branch_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-          else
-            branch_version="v${branch_version#v}"
-          fi
-          git clone https://github.com/microsoft/playwright --branch "$branch_version"
+          git clone --depth 1 https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
           cd playwright
           npm ci
 
@@ -98,14 +108,14 @@ jobs:
         continue-on-error: ${{ github.event_name == 'workflow_call' }}
         run: |
           cd playwright
-          PWTEST_MODE=driver xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-page --max-failures=0 --reporter=github --retries=3
+          PWTEST_MODE=driver xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-page --max-failures=0 --reporter=github --retries=3 --workers=100% --fully-parallel
 
       - name: Run Library Tests
         id: test_library
         continue-on-error: ${{ github.event_name == 'workflow_call' }}
         run: |
           cd playwright
-          PWTEST_MODE=driver xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-library --max-failures=0 --reporter=github --retries=3
+          PWTEST_MODE=driver xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-library --max-failures=0 --reporter=github --retries=3 --workers=100% --fully-parallel
 
       - name: Set Test Outcome
         id: set_test_outcome

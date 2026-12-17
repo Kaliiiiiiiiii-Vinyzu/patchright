@@ -1,5 +1,6 @@
 name: Patchright Release Build and Publish
 
+
 on:
   # enabling manual trigger
   workflow_dispatch:
@@ -14,44 +15,50 @@ on:
   schedule:
     - cron: '0 * * * *'
 
+permissions:
+  contents: read
 
 env:
   REPO: ${{ github.repository }}
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   patchright_release: ${{ github.event.inputs.patchright_release || '' }}
 
 jobs:
   check-release-version:
     name: Check Release Version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
     outputs:
       proceed: ${{ steps.version_check.outputs.proceed == 'true' && (github.event_name != 'schedule' || steps.existing_failure_issue.outputs.skip_due_to_existing_issue != 'true') }}
       playwright_version: ${{ steps.version_check.outputs.playwright_version }}
       previous_playwright_version: ${{ steps.version_check.outputs.previous_playwright_version }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check Release Version
         id: version_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PATCHRIGHT_RELEASE: ${{ github.event.inputs.patchright_release }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            raw_version="${{ github.event.inputs.version }}"
+          if [ -n "$INPUT_VERSION" ]; then
+            raw_version="$INPUT_VERSION"
             normalized_version="v${raw_version#v}"
-            response=$(curl --silent "https://api.github.com/repos/${REPO}/releases/latest")
-            previous_playwright_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+            previous_playwright_version=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
             echo "proceed=true" >>$GITHUB_OUTPUT
             echo "playwright_version=${normalized_version}" >>$GITHUB_OUTPUT
             echo "previous_playwright_version=${previous_playwright_version:-v0.0.0}" >>$GITHUB_OUTPUT
             echo "playwright_version=${normalized_version}" >> $GITHUB_ENV
-          elif [ -n "${{ github.event.inputs.patchright_release }}" ]; then
-            raw_patchright_release="${{ github.event.inputs.patchright_release }}"
+          elif [ -n "$INPUT_PATCHRIGHT_RELEASE" ]; then
+            raw_patchright_release="$INPUT_PATCHRIGHT_RELEASE"
             normalized_patchright_release="${raw_patchright_release#v}"
-            response=$(curl --silent "https://api.github.com/repos/microsoft/playwright/releases/latest")
-            playwright_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-
-            response=$(curl --silent "https://api.github.com/repos/${REPO}/releases/latest")
-            previous_playwright_version=$(echo "$response" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+            playwright_version=$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)
+            previous_playwright_version=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
 
             echo "proceed=true" >>$GITHUB_OUTPUT
             echo "playwright_version=${playwright_version}" >>$GITHUB_OUTPUT
@@ -66,7 +73,7 @@ jobs:
       - name: Check Existing Failure Issue For Scheduled Run
         id: existing_failure_issue
         if: github.event_name == 'schedule' && steps.version_check.outputs.proceed == 'true'
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TARGET_VERSION: ${{ steps.version_check.outputs.playwright_version }}
         with:
@@ -96,7 +103,7 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: ./.github/workflows/check_patch_impact.yml
+    uses: $/.github/workflows/check_patch_impact.yml
     with:
       old_version: ${{ needs.check-release-version.outputs.previous_playwright_version }}
       new_version: ${{ needs.check-release-version.outputs.playwright_version }}
@@ -106,7 +113,7 @@ jobs:
     name: Run Patchright Tests
     needs: check-release-version
     if: needs.check-release-version.outputs.proceed == 'true'
-    uses: ./.github/workflows/patchright_tests.yml
+    uses: $/.github/workflows/patchright_tests.yml
     with:
       playwright_version: ${{ needs.check-release-version.outputs.playwright_version }}
 
@@ -123,13 +130,13 @@ jobs:
     steps:
       - name: Download Patch Impact Report Artifact
         continue-on-error: true
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: report.json
           path: artifacts
 
       - name: Open Test Failure Issue
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           OLD_VERSION: ${{ needs.check-release-version.outputs.previous_playwright_version }}
           NEW_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
@@ -362,32 +369,38 @@ jobs:
             }
 
   patchright-workflow:
-    name: "Patchright Release: Install, Patch, Build and Publish Patchright Packages"
+    name: "Patchright Release: Install, Patch and Build Patchright Packages"
     needs: [check-release-version, check-patch-impact, run-patchright-tests]
     if: needs.check-release-version.outputs.proceed == 'true' && needs.run-patchright-tests.result == 'success' && needs.run-patchright-tests.outputs.test_outcome == 'success'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Configure Fast APT Mirror
-        uses: vegardit/fast-apt-mirror.sh@v1
+        uses: vegardit/fast-apt-mirror.sh@806c59276adfff2df420124ad5e4587f018c358a # 1.4.5
 
       - name: Setup Node v24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
       - name: Install NPM Dependencies
-        run: npm install
+        run: npm ci
 
       - name: Install Playwright Driver
+        env:
+          PLAYWRIGHT_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
         run: |
-          git clone https://github.com/microsoft/playwright --branch ${{ needs.check-release-version.outputs.playwright_version }}
+          git clone https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
+          echo "microsoft/playwright $PLAYWRIGHT_VERSION is commit $(git -C playwright rev-parse HEAD)"
           cd playwright
           npm ci
 
@@ -414,35 +427,95 @@ jobs:
           cd playwright
           npx tsx ../patchright-nodejs/patchright_rebranding.ts
 
+      - name: Pack Patchright Packages
+        id: pack
+        run: |
+          mkdir -p dist
+          npm pack ./playwright/packages/patchright-core --pack-destination dist
+          npm pack ./playwright/packages/patchright --pack-destination dist
+          manifest=$(sha256sum dist/*.tgz)
+          echo "$manifest"
+          {
+            echo "sha256<<SHA256_EOF"
+            echo "$manifest"
+            echo "SHA256_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Patchright Packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patchright-npm-packages
+          path: dist/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-npm:
+    name: "Patchright Release: Publish Patchright Packages"
+    needs: [patchright-workflow]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm trusted publishing + provenance
+    steps:
+      - name: Download Patchright Packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: patchright-npm-packages
+          path: dist
+
+      - name: Verify Package Checksums
+        env:
+          SHA256_MANIFEST: ${{ needs.patchright-workflow.outputs.sha256 }}
+        run: |
+          printf '%s\n' "$SHA256_MANIFEST" | sha256sum --check --strict
+          # No files besides the ones in the manifest.
+          test "$(find dist -type f | wc -l)" -eq "$(printf '%s\n' "$SHA256_MANIFEST" | wc -l)"
+
+      - name: Setup Node v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
       - name: Publish Patchright-Core Package
         run: |
-          cd playwright/packages/patchright-core/
-          package_name=$(node -p "require('./package.json').name")
-          package_version=$(node -p "require('./package.json').version")
+          tarball=$(ls ./dist/patchright-core-[0-9]*.tgz)
+          package_name=$(tar -xzOf "$tarball" package/package.json | jq -r .name)
+          package_version=$(tar -xzOf "$tarball" package/package.json | jq -r .version)
 
           if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
             echo "Skipping ${package_name}@${package_version}: already published."
           else
-            npm publish --access=public --provenance
+            npm publish "$tarball" --access=public --provenance
           fi
 
       - name: Publish Patchright Package
         run: |
-          cd playwright/packages/patchright/
-          package_name=$(node -p "require('./package.json').name")
-          package_version=$(node -p "require('./package.json').version")
+          tarball=$(ls ./dist/patchright-[0-9]*.tgz)
+          package_name=$(tar -xzOf "$tarball" package/package.json | jq -r .name)
+          package_version=$(tar -xzOf "$tarball" package/package.json | jq -r .version)
 
           if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
             echo "Skipping ${package_name}@${package_version}: already published."
           else
-            npm publish --access=public --provenance
+            npm publish "$tarball" --access=public --provenance
           fi
 
+  create-github-release:
+    name: "Patchright Release: Create GitHub Release"
+    needs: [check-release-version, publish-npm]
+    # Reads the input directly, as env is not available in job-level ifs.
+    if: (github.event.inputs.patchright_release || '') == '' || needs.check-release-version.outputs.previous_playwright_version != needs.check-release-version.outputs.playwright_version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Create Patchright Release
-        if: env.patchright_release == '' || needs.check-release-version.outputs.previous_playwright_version != needs.check-release-version.outputs.playwright_version
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step gets the token
           PLAYWRIGHT_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
         run: |
           gh release create "$PLAYWRIGHT_VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "$PLAYWRIGHT_VERSION" \
             --notes "This is an automatic deployment in response to a new release of [microsoft/playwright](https://github.com/microsoft/playwright). The original release can be seen [here](https://github.com/microsoft/playwright/releases/tag/$PLAYWRIGHT_VERSION)."

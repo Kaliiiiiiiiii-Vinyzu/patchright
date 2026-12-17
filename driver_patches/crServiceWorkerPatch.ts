@@ -34,10 +34,10 @@ export function patchCRServiceWorker(project: Project) {
 		.find(s => s.getText().includes("session.send") && s.getText().includes("Runtime.enable"))
 		?.remove();
 
-	if (crServiceWorkerConstructorBody.getText().includes('expression: "globalThis"')) return;
+	if (crServiceWorkerConstructorBody.getText().includes('expression: "this"')) return;
 	crServiceWorkerConstructorBody.addStatements(`
-		session._sendMayFail("Runtime.evaluate", {
-			expression: "globalThis",
+		const createExecutionContext = () => session._sendMayFail("Runtime.evaluate", {
+			expression: "this",
 			serializationOptions: { serialization: "idOnly" }
 		}).then(globalThis => {
 			if (globalThis && globalThis.result && globalThis.result.objectId) {
@@ -48,5 +48,8 @@ export function patchCRServiceWorker(project: Project) {
 				}
 			}
 		});
+		createExecutionContext();
+		// A restarted worker has a new execution context, which is not reported without Runtime.enable.
+		session.on("Inspector.targetReloadedAfterCrash", createExecutionContext);
 	`);
 }

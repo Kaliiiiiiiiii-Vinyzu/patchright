@@ -60,6 +60,16 @@ export function patchBrowserContext(project: Project) {
 		}
 	`,
 	);
+	// Stop the pages from installing the disposed binding into new execution contexts.
+	const doRemoveInitScriptsStatement = assertDefined(
+		removeExposedBindingMethod
+			.getStatements()
+			.find(statement => statement.getText() === "await this.doRemoveInitScripts([binding.initScript]);"),
+	);
+	removeExposedBindingMethod.insertStatements(
+		doRemoveInitScriptsStatement.getChildIndex() + 1,
+		"await this.doRemoveExposedBinding(binding);",
+	);
 
 	// -- defaultNewContextParamValues ClassVar --
 	const defaultContextExpression = browserContextSourceFile

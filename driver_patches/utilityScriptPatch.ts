@@ -21,7 +21,7 @@ export function patchUtilityScript(project: Project) {
 			.getDescendantsOfKind(SyntaxKind.CallExpression)
 			.find(call => call.getExpression().getText() === "parseEvaluationResultValue"),
 	);
-	parseCall.addArguments(["new Map()", "(name, callback) => this._functionCallbacks.set(name, callback)"]);
+	parseCall.addArguments(["[]", "(name, callback) => this._functionCallbacks.set(name, callback)"]);
 
 	utilityScriptClass.addMethod({
 		name: "takeFunctionCallback",

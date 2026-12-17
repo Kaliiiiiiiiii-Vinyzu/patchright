@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { glob } from "glob";
 import { format, type Options } from "prettier";
-import ts from "typescript";
+import { ts } from "ts-morph";
 
 const DEFAULT_PATTERNS = ["patchright_driver_patch.ts", "driver_patches/**/*.ts"];
 const FORMATTABLE_FILES = "**/*.{cjs,cts,js,jsx,json,jsonc,mjs,mts,ts,tsx,yaml,yml}";

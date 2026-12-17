@@ -31,4 +31,15 @@ export function patchScreenshotter(project: Project) {
 			}));
 		`,
 	);
+
+	// -- screenshotPage Method --
+	// -- screenshotElement Method --
+	// Hiding the caret writes to the style attribute of inputs, so only hide it on request.
+	for (const methodName of ["screenshotPage", "screenshotElement"])
+		assertDefined(
+			screenshotterClass
+				.getMethodOrThrow(methodName)
+				.getDescendantsOfKind(SyntaxKind.BinaryExpression)
+				.find(expression => expression.getText() === "options.caret !== 'initial'"),
+		).replaceWithText("options.caret === 'hide'");
 }

@@ -43,15 +43,17 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node v24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - name: Install NPM Dependencies
-        run: npm install
+        run: npm ci
 
       - name: Analyze Patch Impact
         id: analyze
@@ -71,20 +73,20 @@ jobs:
         run: cat step_summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Report Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report.json
           path: report.json
 
       - name: Upload Affected Diff Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: affected_diff.patch
           path: affected_diff.patch
 
       - name: Open Issue For Breaking Changes
         if: steps.analyze.outputs.breaking_count > 0 && inputs.create_issue == true
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           ISSUE_TITLE: ${{ steps.analyze.outputs.issue_title }}
         with:

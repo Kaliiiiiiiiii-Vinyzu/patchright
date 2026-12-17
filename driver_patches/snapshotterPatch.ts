@@ -46,6 +46,7 @@ export function patchSnapshotter(project: Project) {
 			this._onPage(page);
 		this._eventListeners = [
 			eventsHelper.addEventListener(this._context, BrowserContext.Events.Page, this._onPage.bind(this)),
+			eventsHelper.addEventListener(this._context, BrowserContext.Events.FrameAttached, frame => this._annotateFrameHierarchy(frame)),
 		];
 		await this._context.safeNonStallingEvaluateInAllFrames(this._initScriptSource, 'utility');
 	`);
@@ -73,20 +74,20 @@ export function patchSnapshotter(project: Project) {
 
 	// -- _onPage Method --
 	const onPageMethod = snapshotterClass.getMethodOrThrow("_onPage");
-	// re-inject streamer script on navigation
-	onPageMethod.addStatements(
-		"this._eventListeners.push(eventsHelper.addEventListener(page, Page.Events.InternalFrameNavigatedToNewDocument, (frame: Frame) => this._onFrameNavigated(frame)));",
-	);
+	// Inject the streamer into the current documents of the page, and again after each navigation.
+	onPageMethod.addStatements([
+		"for (const frame of page.frames()) this._injectSnapshotStreamer(frame);",
+		"this._eventListeners.push(eventsHelper.addEventListener(page, Page.Events.InternalFrameNavigatedToNewDocument, (frame: Frame) => this._injectSnapshotStreamer(frame)));",
+	]);
 
-	// -- _onFrameNavigated Method --
+	// -- _injectSnapshotStreamer Method --
 	snapshotterClass.addMethod({
-		name: "_onFrameNavigated",
+		name: "_injectSnapshotStreamer",
 		isAsync: true,
 		parameters: [{ name: "frame", type: "Frame" }],
 	});
-	const onFrameNavigatedMethod = snapshotterClass.getMethodOrThrow("_onFrameNavigated");
-	// re-inject streamer after navigation
-	onFrameNavigatedMethod.setBodyText(`
+	const injectSnapshotStreamerMethod = snapshotterClass.getMethodOrThrow("_injectSnapshotStreamer");
+	injectSnapshotStreamerMethod.setBodyText(`
 		if (!this._initScriptSource)
 			return;
 		try {

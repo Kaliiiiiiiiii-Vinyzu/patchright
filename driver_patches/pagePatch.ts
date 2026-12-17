@@ -17,8 +17,10 @@ export function patchPage(project: Project) {
 	// Add the custom import and comment at the start of the file
 	pageSourceFile.addImportDeclaration({
 		moduleSpecifier: "./pageBinding",
-		namedImports: ["createPageBindingScript", "deliverBindingResult"],
+		namedImports: ["createPageBindingScript", "deliverBindingResult", "parseBindingArgument"],
 	});
+	// Binding payloads use the old serialization format of pageBinding.ts.
+	pageSourceFile.getImportDeclarationOrThrow("@injected/bindingsController").setModuleSpecifier("./pageBinding");
 
 	// ------- Page Class -------
 	const pageClass = pageSourceFile.getClassOrThrow("Page");
@@ -32,14 +34,9 @@ export function patchPage(project: Project) {
 			throw new Error(\`Function "\${name}" has been already registered in the browser context\`);
 		const binding = new PageBinding(this, name, playwrightBinding, !!noGlobal);
 		this._pageBindings.set(name, binding);
-		if (binding.noGlobal) {
-			for (const frame of this.frames()) {
-				for (const context of [frame.mainContext(), frame.utilityContext()])
-					context.then(context => binding.dispatchFunction(this, context)).catch(() => {});
-			}
-		} else {
+		// Bridges of function bindings are dispatched when evaluations or init scripts create them.
+		if (!binding.noGlobal)
 			await this.delegate.exposeBinding(binding);
-		}
 		return binding;
 	`);
 
@@ -58,6 +55,16 @@ export function patchPage(project: Project) {
 			return;
 		}
 	`,
+	);
+	// Stop the delegate from installing the disposed binding into new execution contexts.
+	const removeInitScriptsStatement = assertDefined(
+		removeExposedBindingMethod
+			.getStatements()
+			.find(statement => statement.getText() === "await this.delegate.removeInitScripts([binding.initScript]);"),
+	);
+	removeExposedBindingMethod.insertStatements(
+		removeInitScriptsStatement.getChildIndex() + 1,
+		"await this.delegate.removeExposedBinding(binding);",
 	);
 
 	// -- allInitScripts Method --
@@ -97,9 +104,10 @@ export function patchPage(project: Project) {
 				this.cleanupScript = this.noGlobal ? '' : \`delete globalThis[\${JSON.stringify(name)}];\`;
 			}
 
-			async dispatchFunction(page: Page, context: js.ExecutionContext) {
-				for (let retryDelay = 10; !this._functionCallbacksDisposed && page.getBinding(this.name) === this; retryDelay = Math.min(retryDelay * 2, 1000)) {
-					const bridges = await context.findFunctions(this.name).catch(() => []);
+			async dispatchFunction(page: Page, context: js.ExecutionContext, isLastAttempt: () => boolean, searchHeap: boolean) {
+				for (let retryDelay = 10; !page.isClosed() && !this._functionCallbacksDisposed && page.getBinding(this.name) === this; retryDelay = Math.min(retryDelay * 2, 1000)) {
+					const lastAttempt = isLastAttempt();
+					const bridges = await context.findFunctions(this.name, searchHeap).catch(() => []);
 					let installed = false;
 					for (const bridge of bridges) {
 						const claimed = await bridge.evaluate((bridge: any) => bridge({ type: 'claim' })).catch(() => false);
@@ -116,7 +124,7 @@ export function patchPage(project: Project) {
 						this._callbackBridges.add(bridge);
 						this._dispatchFunctionCalls(page, context, bridge).catch(() => {});
 					}
-					if (installed)
+					if (installed || lastAttempt)
 						return;
 					const retry = await context.raceAgainstContextDestroyed(
 						new Promise<boolean>(resolve => setTimeout(() => resolve(true), retryDelay))
@@ -209,7 +217,7 @@ export function patchPage(project: Project) {
 
 					if (!Array.isArray(serializedArgs))
 						throw new Error(\`serializedArgs is not an array. This can happen when Array.prototype.toJSON is defined incorrectly\`);
-					const args = serializedArgs.map(a => parseEvaluationResultValue(a));
+					const args = serializedArgs.map(a => parseBindingArgument(a));
 					const result = await binding.playwrightFunction({ frame: context.frame, page, context: page.browserContext }, ...args);
 					await deliver({ name, seq, result });
 				} catch (error) {
@@ -223,17 +231,6 @@ export function patchPage(project: Project) {
 		}
 	`);
 
-	// ------- InitScript Class -------
-	const initScriptClass = pageSourceFile.getClassOrThrow("InitScript");
-	// -- InitScript Constructor --
-	const initScriptConstructorAssignment = assertDefined(
-		initScriptClass
-			.getConstructors()[0]
-			.getStatements()
-			.find(s => s.getKind() === SyntaxKind.ExpressionStatement && s.getText().includes("this.source = `(() => {")),
-	);
-	initScriptConstructorAssignment.replaceWithText("this.source = `(() => { ${source} })();`;");
-
 	// ------- Worker Class -------
 	const workerClass = pageSourceFile.getClassOrThrow("Worker");
 	// -- evaluateExpression Method --
@@ -246,11 +243,11 @@ export function patchPage(project: Project) {
 			hasQuestionToken: true,
 		});
 		workerEvaluateMethod.replaceWithText(
-			workerEvaluateMethod.getText().replace(/await this\._executionContextPromise/g, "context"),
+			workerEvaluateMethod.getText().replace(/await this\._executionContext\(progress\)/g, "context"),
 		);
 		// Insert the new line of code after the responseAwaitStatement
 		workerEvaluateMethod.insertStatements(0, `
-			let context = await this._executionContextPromise;
+			let context = await this._executionContext(progress);
 			if (context instanceof domValue.FrameExecutionContext) {
 				const frame = context.frame;
 				if (frame) {

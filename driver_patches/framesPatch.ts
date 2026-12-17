@@ -13,7 +13,7 @@ export function patchFrames(project: Project) {
 		{ moduleSpecifier: "./chromium/crExecutionContext", namedImports: ["CRExecutionContext"] },
 		{ moduleSpecifier: "./dom", namedImports: ["FrameExecutionContext"] },
 		{ moduleSpecifier: "./chromium/crConnection", namedImports: ["CRSession"], isTypeOnly: true },
-		{ moduleSpecifier: "crypto", defaultImport: "crypto" },
+		{ moduleSpecifier: "./chromium/protocol", namedImports: ["Protocol"], isTypeOnly: true },
 	]);
 
 	// ------- FrameManager Class -------
@@ -37,6 +37,12 @@ export function patchFrames(project: Project) {
 
 	// ------- Frame Class -------
 	const frameClass = framesSourceFile.getClassOrThrow("Frame");
+	// Let user-requested frame evaluations pass their gesture down.
+	for (const methodName of ["evaluateExpression", "evaluateExpressionHandle"])
+		frameClass
+			.getMethodOrThrow(methodName)
+			.getParameterOrThrow("options")
+			.setType("{ isFunction?: boolean, world?: types.World, userGesture?: boolean }");
 	// Add Properties to the Frame Class
 	frameClass.addProperties([
 		{ name: "_isolatedWorld", type: "dom.FrameExecutionContext" },
@@ -49,11 +55,16 @@ export function patchFrames(project: Project) {
 
 	// -- evalOnSelector Method --
 	const evalOnSelectorMethod = frameClass.getMethodOrThrow("evalOnSelector");
+	evalOnSelectorMethod.addParameter({
+		name: "isolatedContext",
+		type: "boolean",
+		hasQuestionToken: true,
+	});
 	evalOnSelectorMethod.setBodyText(`
 		const handle = await this.selectors.query(target);
 		if (!handle)
 			throw new Error('Failed to find element matching selector "' + target.selector + '"');
-		const result = await handle.internalEvaluateExpression(expression, { isFunction }, arg);
+		const result = await handle.evaluateExpression(progress, expression, { isFunction, userGesture: isolatedContext === false }, arg, isolatedContext);
 		handle.dispose();
 		return result;
 	`);
@@ -66,28 +77,14 @@ export function patchFrames(project: Project) {
 		hasQuestionToken: true,
 	});
 	evalOnSelectorAllMethod.setBodyText(`
+		// Main world selector engines force the main world, the gesture still follows the requested world.
+		const userGesture = isolatedContext === false;
 		isolatedContext = this.selectors._parseSelector(selector, false).world !== "main" && isolatedContext;
-		const injectedArrayHandle = await this.selectors.queryArrayInMainWorld(selector, scope, isolatedContext);
-		const count = await injectedArrayHandle.evaluate(elements => elements.length);
-		if ((count && !await this.selectors._hasClosedShadowRoots()) || scope) {
-			const result = await injectedArrayHandle.internalEvaluateExpression(expression, { isFunction }, arg);
-			injectedArrayHandle.dispose();
-			return result;
-		}
-		injectedArrayHandle.dispose();
-
-		const context = isolatedContext ? await this.utilityContext() : await this.mainContext();
-		const handles = await this.querySelectorAll(progress, selector);
-		const adoptedHandles = await Promise.all(handles.map(handle =>
-			handle._context === context ? handle : this._page.delegate.adoptElementHandle(handle, context)
-		));
-		const arrayHandle = await context.evaluateHandle(elements => elements, adoptedHandles);
+		const arrayHandle = await progress.race(this.selectors.queryArrayInMainWorld(selector, scope, isolatedContext));
 		try {
-			return await arrayHandle.internalEvaluateExpression(expression, { isFunction }, arg);
+			return await progress.race(arrayHandle.internalEvaluateExpression(expression, { isFunction, userGesture }, arg));
 		} finally {
 			arrayHandle.dispose();
-			for (const handle of new Set([...handles, ...adoptedHandles]))
-				handle.dispose();
 		}
 	`);
 
@@ -151,11 +148,17 @@ export function patchFrames(project: Project) {
 	// -- querySelectorAll Method --
 	const querySelectorAllMethod = frameClass.getMethodOrThrow("querySelectorAll");
 	querySelectorAllMethod.addParameter({ name: "scope", type: "dom.ElementHandle", hasQuestionToken: true });
+	// Callers that already described the scope pass it on, so it is not described twice.
+	querySelectorAllMethod.addParameter({
+		name: "describedScope",
+		type: "Protocol.DOM.describeNodeReturnValue",
+		hasQuestionToken: true,
+	});
 	querySelectorAllMethod.setBodyText(`
 		const continuePolling = Symbol("continuePolling");
 		let result;
 		try {
-			result = await this._retryWithoutProgress(progress, selector, {strict: null, performActionPreChecks: false, __patchrightInitialScope: scope}, async (result) => {
+			result = await this._retryWithoutProgress(progress, selector, {strict: null, performActionPreChecks: false, __patchrightInitialScope: scope, __patchrightDescribedScope: describedScope}, async (result) => {
 				if (!result || !result[0]) return [];
 				return Array.isArray(result[1]) ? result[1] : [];
 			}, 'returnAll', continuePolling);
@@ -261,7 +264,7 @@ export function patchFrames(project: Project) {
 			}
 			if (!this._iframeWorld && this._mainWorld === undefined) {
 				const contextPromise = this._mainWorldContextPromise ??= client.send('Runtime.evaluate', {
-					expression: "globalThis",
+					expression: "this",
 					serializationOptions: { serialization: "idOnly" },
 				}).catch(rethrowSessionClosedError).then(globalThis => {
 					const objectId = globalThis?.result?.objectId;
@@ -336,7 +339,7 @@ export function patchFrames(project: Project) {
 		"await frame.raceAgainstEvaluationStallingEvents(() => frame.context(info.world)).catch(() => null)",
 	);
 
-	// -- _setContext Method --
+	// -- setContent Method --
 	const setContentMethod = frameClass.getMethodOrThrow("setContent");
 	setContentMethod.setBodyText(`
 		await this.raceNavigationAction(progress, async () => {
@@ -388,9 +391,10 @@ export function patchFrames(project: Project) {
 					log = \`  locator resolved to \${injected.previewNode(element)}\`;
 				}
 				injected.checkDeprecatedSelectorUsage(info.parsed, elements);
-				return { log, success: !!element, element };
+				const rect = element?.getBoundingClientRect();
+				return { log, success: !!element, element, box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined };
 			}, { info: resolved.info, root: resolved.scope, callId: progress.metadata.id }));
-			const { log, success } = await progress.race(result.evaluate(r => ({ log: r.log, success: r.success })));
+			const { log, success, box } = await progress.race(result.evaluate(r => ({ log: r.log, success: r.success, box: r.box })));
 			if (log)
 				progress.log(log);
 			if (waitForFrameVisible && !resolved.frameVisible) {
@@ -406,7 +410,7 @@ export function patchFrames(project: Project) {
 			const element = await progress.race(result.evaluateHandle(r => r.element)) as dom.ElementHandle<Element>;
 			result.dispose();
 			try {
-				const result = await action(progress, element, undefined, resolved.frameVisible);
+				const result = await action(progress, element, box, resolved.frameVisible);
 				if (result === 'error:notconnected') {
 					progress.log('element was detached from the DOM, retrying');
 					return continuePolling;
@@ -427,7 +431,7 @@ export function patchFrames(project: Project) {
 			{ name: "selector", type: "string" },
 			{
 				name: "options",
-				type: "{ performActionPreChecks: boolean; strict?: boolean | null; state?: 'attached' | 'detached' | 'visible' | 'hidden'; noAutoWaiting?: boolean; __testHookNoAutoWaiting?: boolean; __patchrightWaitForSelector?: boolean; __patchrightInitialScope?: dom.ElementHandle; __patchrightSkipRetryLogWaiting?: boolean }",
+				type: "{ performActionPreChecks: boolean; strict?: boolean | null; state?: 'attached' | 'detached' | 'visible' | 'hidden'; noAutoWaiting?: boolean; __testHookNoAutoWaiting?: boolean; __patchrightWaitForSelector?: boolean; __patchrightInitialScope?: dom.ElementHandle; __patchrightSkipRetryLogWaiting?: boolean; __patchrightDescribedScope?: Protocol.DOM.describeNodeReturnValue }",
 			},
 			{
 				name: "action",
@@ -457,7 +461,6 @@ export function patchFrames(project: Project) {
 		}
 
 		const utilityContext = await resolved.frame.utilityContext();
-		const mainContext = await resolved.frame.mainContext();
 		let client;
 		try {
 			client = this._page.delegate._sessionForFrame(resolved.frame)._client;
@@ -501,7 +504,23 @@ export function patchFrames(project: Project) {
 		const parsedSnapshot = (options as any).__patchrightWaitForSelector ? JSON.parse(JSON.stringify(resolved.info.parsed)) : null;
 		let currentScopingElements;
 		try {
-			currentScopingElements = await this._customFindElementsByParsed(resolved, client, mainContext, initialScope, progress, resolved.info.parsed);
+			// Unlike DOM.getDocument, DOM.describeNode does not make the DOM agent track every node and its mutations.
+			const describedScope = options.__patchrightDescribedScope ?? await client.send("DOM.describeNode", { objectId: initialScope._objectId, depth: -1, pierce: true });
+			if (this.selectors._hasClosedShadowRoots(describedScope.node)) {
+				currentScopingElements = await this._customFindElementsByParsed(resolved, client, utilityContext, initialScope, progress, resolved.info.parsed, describedScope);
+			} else {
+				// Without closed shadow roots, the injected script finds all elements in document order.
+				const handles = await (initialScope as any)._evaluateHandleInUtility(([injected, node, { parsed, callId }]) => {
+					const elements = injected.querySelectorAll(parsed, node);
+					if (callId)
+						injected.markTargetElements(new Set(elements), callId);
+					return elements;
+				}, { parsed: resolved.info.parsed, callId: progress.metadata.id });
+				const properties = await handles.internalGetProperties().finally(() => handles.dispose());
+				currentScopingElements = [...properties.values()].map(property => property.asElement()).filter(Boolean);
+				for (const element of currentScopingElements)
+					element.parentNode = initialScope;
+			}
 		} catch (e) {
 			if ("JSHandles can be evaluated only in the context they were created!" === e.message)
 				return continuePolling;
@@ -719,6 +738,20 @@ export function patchFrames(project: Project) {
 		);
 	}
 
+	// -- waitForFunctionExpressionOnElement Method --
+	// Poll in the isolated world by default, like waitForFunctionExpression.
+	const waitForFunctionExpressionOnElementMethod = frameClass.getMethodOrThrow("waitForFunctionExpressionOnElement");
+	waitForFunctionExpressionOnElementMethod.addParameter({
+		name: "isolatedContext",
+		type: "boolean",
+		hasQuestionToken: true,
+	});
+	assertDefined(
+		waitForFunctionExpressionOnElementMethod
+			.getDescendantsOfKind(SyntaxKind.ObjectLiteralExpression)
+			.find(literal => literal.getText() === "{ mainWorld: true }"),
+	).replaceWithText("{ mainWorld: !isolatedContext }");
+
 	// -- isVisibleInternal Method --
 	const isVisibleInternalMethod = frameClass.getMethodOrThrow("isVisibleInternal");
 	isVisibleInternalMethod.setBodyText(`
@@ -775,18 +808,18 @@ export function patchFrames(project: Project) {
 	const onDetachedMethod = frameClass.getMethodOrThrow("_onDetached");
 	onDetachedMethod.setBodyText(`
 		this._stopNetworkIdleTimer();
-		this._detachedScope.close(new Error('Frame was detached'));
+		this._detachedScope.close(error);
 		for (const data of this._contextData.values()) {
 			if (data.context)
-				data.context.contextDestroyed('Frame was detached');
-			data.contextPromise.resolve({ destroyedReason: 'Frame was detached' });
+				data.context.contextDestroyed(error);
+			data.contextPromise.resolve({ destroyedError: error });
 		}
 		if (this._mainWorld)
-			this._mainWorld.contextDestroyed('Frame was detached');
+			this._mainWorld.contextDestroyed(error);
 		if (this._iframeWorld)
-			this._iframeWorld.contextDestroyed('Frame was detached');
+			this._iframeWorld.contextDestroyed(error);
 		if (this._isolatedWorld)
-			this._isolatedWorld.contextDestroyed('Frame was detached');
+			this._isolatedWorld.contextDestroyed(error);
 		if (this._parentFrame)
 			this._parentFrame._childFrames.delete(this);
 		this._parentFrame = null;
@@ -800,7 +833,7 @@ export function patchFrames(project: Project) {
 			return await progress.race(this._detachedScope.race(context.evaluateExpression(expression, options, arg)));
 		} catch (e) {
 			if (e instanceof Error && (this._page.isClosedOrClosingOrCrashed() || this._page.browserContext.isClosingOrClosed() || (this._page.browserContext as any)._browser._startedClosing))
-				throw new TargetClosedError(this._page.closeReason());
+				throw new TargetClosedError((this._page as any)._lifecycle === "crashed" ? "Page crashed" : this._page.closeReason());
 			throw e;
 		}
 	`);
@@ -813,10 +846,18 @@ export function patchFrames(project: Project) {
 			return await this._detachedScope.race(context.evaluateExpressionHandle(expression, options, arg));
 		} catch (e) {
 			if (e instanceof Error && (this._page.isClosedOrClosingOrCrashed() || this._page.browserContext.isClosingOrClosed() || (this._page.browserContext as any)._browser._startedClosing))
-				throw new TargetClosedError(this._page.closeReason());
+				throw new TargetClosedError((this._page as any)._lifecycle === "crashed" ? "Page crashed" : this._page.closeReason());
 			throw e;
 		}
 	`);
+	// The patched evaluate and evalOnSelector bodies no longer use upstream's private helpers.
+	for (const methodName of [
+		"_evaluateExpression",
+		"_evaluateExpressionHandle",
+		"_evalOnSelector",
+		"_evalOnSelectorAll",
+	])
+		frameClass.getMethodOrThrow(methodName).remove();
 
 	// -- nonStallingRawEvaluateInExistingMainContext Method --
 	const nonStallingRawEvalMethod = frameClass.getMethodOrThrow("nonStallingRawEvaluateInExistingMainContext");
@@ -835,24 +876,6 @@ export function patchFrames(project: Project) {
 				throw new Error('Frame does not yet have the execution context');
 			return context.evaluateExpression(expression, { isFunction: false });
 		});
-	`);
-
-	// -- queryCount Method --
-	const queryCountMethod = frameClass.getMethodOrThrow("queryCount");
-	queryCountMethod.setBodyText(`
-		try {
-			const continuePolling = Symbol("continuePolling");
-			const result = await this._retryWithoutProgress(progress, selector, {strict: null, performActionPreChecks: false }, async (result) => {
-				if (!result || !result[0])
-					return 0;
-				return Array.isArray(result[1]) ? result[1].length : 0;
-			}, 'returnAll', continuePolling);
-			return result === continuePolling ? await this.selectors.queryCount(selector) : result;
-		} catch (e) {
-			if (this.isNonRetriableError(e))
-				throw e;
-			return 0;
-		}
 	`);
 
 	// -- _waitForFunctionOnSelector Method --
@@ -893,10 +916,10 @@ export function patchFrames(project: Project) {
 		};
 		if (typeof (taskData as any)?.expression === "string") {
 			const promise = this.retryWithProgressAndBackoff(progress, async (progress, continuePolling) => {
-				const resolved = await progress.race(this.selectors.callOnSelector({ ...target, mainWorld: options.mainWorld, markTargets: "first" }, ({ injected, elements }, { callbackText, taskData }) => {
+				const resolved = await progress.race(this.selectors.callOnSelector({ ...target, mainWorld: options.mainWorld, markTargets: "first" }, async ({ injected, elements }, { callbackText, taskData }) => {
 					const callback = injected.eval(callbackText) as ElementCallback<T, R>;
 					const element = elements[0];
-					const value = callback(injected, element, taskData);
+					const value = await callback(injected, element, taskData);
 					if (!value)
 						return { success: false };
 					const log = "  locator resolved to " + injected.previewNode(element);
@@ -1119,6 +1142,7 @@ export function patchFrames(project: Project) {
 			{ name: "documentScope", type: "dom.ElementHandle" },
 			{ name: "progress", type: "Progress" },
 			{ name: "parsed", type: "ParsedSelector" },
+			{ name: "describedDocumentScope", type: "Protocol.DOM.describeNodeReturnValue" },
 		],
 	});
 	const customFindElementsByParsedMethod = frameClass.getMethodOrThrow("_customFindElementsByParsed");
@@ -1146,15 +1170,16 @@ export function patchFrames(project: Project) {
 				currentScopingElements = [currentScopingElements.at(partNth)];
 				continue;
 			} else if (part.name === "internal:or") {
-				var orredElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed);
+				var orredElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed, describedDocumentScope);
 				elements = [...currentScopingElements, ...orredElements];
 			} else if (part.name == "internal:and") {
-				var andedElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed);
+				var andedElements = await this._customFindElementsByParsed(resolved, client, context, documentScope, progress, part.body.parsed, describedDocumentScope);
 				const backendNodeIds = new Set(andedElements.map(elem => elem.backendNodeId));
 				elements = currentScopingElements.filter(elem => backendNodeIds.has(elem.backendNodeId));
 			} else {
 				for (const scope of currentScopingElements) {
-					const describedScope = await client.send("DOM.describeNode", {
+					// The document scope was already described when checking it for closed shadow roots.
+					const describedScope = scope === documentScope ? describedDocumentScope : await client.send("DOM.describeNode", {
 						objectId: scope._objectId,
 						depth: -1,
 						pierce: true
@@ -1183,7 +1208,7 @@ export function patchFrames(project: Project) {
 						shadowRootBackendIds.map(async backendNodeId => {
 							const resolved = await client.send("DOM.resolveNode", {
 								backendNodeId,
-								contextId: context.delegate._contextId,
+								executionContextId: context.delegate._contextId,
 							});
 							return new dom.ElementHandle(context, resolved.object.objectId);
 						})
@@ -1219,31 +1244,30 @@ export function patchFrames(project: Project) {
 						}
 					);
 					queryGroups.push({ handles: rootHandles, parentNode: scope });
+					const nodePositions = this.selectors._getNodePositions(describedScope.node);
 
 					// Querying and Sorting the elements by their backendNodeId
 					for (const { handles, parentNode } of queryGroups) {
-						const handlesAmount = await (await handles.getProperty(progress, "length")).jsonValue(progress);
-						for (var i = 0; i < handlesAmount; i++) {
-							let element;
-						  if (parentNode instanceof dom.ElementHandle) {
-								element = await (parentNode as any)._evaluateHandleInUtility(
-									([injected, node, { i, handles: elems }]) => elems[i],
-									{ i, handles }
-								);
-							} else {
-								element = await parentNode.evaluateHandle(
-									(injected, { i, handles: elems }) => elems[i],
-									{ i, handles }
-								);
+						const properties = await handles.internalGetProperties().finally(() => handles.dispose());
+						try {
+							for (const property of properties.values()) {
+								const element = property.asElement() as any;
+								if (!element) {
+									property.dispose();
+									continue;
+								}
+								// For other Functions/Utilities
+								element.parentNode = parentNode;
+								const resolvedElement = await client.send("DOM.describeNode", { objectId: element._objectId, depth: 0 });
+								element.backendNodeId = resolvedElement.node.backendNodeId;
+								element.nodePosition = nodePositions.get(element.backendNodeId) ?? null;
+								element.nodePositionScopeIsDocument = describedScope.node.nodeName === "#document";
+								elements.push(element);
 							}
-
-							// For other Functions/Utilities
-							element.parentNode = parentNode;
-							const resolvedElement = await client.send("DOM.describeNode", { objectId: element._objectId, depth: -1 });
-							element.backendNodeId = resolvedElement.node.backendNodeId;
-							element.nodePosition = await this.selectors._findElementPositionInDomTree(element, describedScope.node, context, "");
-							element.nodePositionScopeIsDocument = describedScope.node.nodeName === "#document";
-							elements.push(element);
+						} catch (error) {
+							for (const handle of [...properties.values(), ...elements])
+								handle.dispose();
+							throw error;
 						}
 					}
 				}
