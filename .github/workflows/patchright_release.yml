@@ -279,7 +279,7 @@ jobs:
               '',
               'The full `report.json` artifact is linked in `report_artifact.archive_download_url` above.',
               '',
-              'cc @Vinyzu',
+              ...(owner === 'Kaliiiiiiiiii-Vinyzu' ? ['cc @Vinyzu'] : []),
             ].join('\n');
 
             const existingIssues = await github.rest.issues.listForRepo({
