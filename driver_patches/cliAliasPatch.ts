@@ -15,7 +15,6 @@ export function patchCliAlias(project: Project) {
 	// --------------
 	const cliProgramSourceFile = project.addSourceFileAtPath("packages/playwright-core/src/cli/program.ts");
 	applyReplacements(cliProgramSourceFile, [
-		["Playwright version:", "Patchright version:"],
 		[
 			"ensure browsers necessary for this version of Playwright are installed",
 			"ensure browsers necessary for this version of Patchright are installed",
@@ -24,6 +23,30 @@ export function patchCliAlias(project: Project) {
 			"prints list of browsers from all playwright installations",
 			"prints list of browsers from all patchright installations",
 		],
+		[
+			"Removes browsers used by this installation of Playwright from the system (chromium, firefox, webkit, ffmpeg). This does not include branded channels.",
+			"Removes browsers used by this installation of Patchright from the system (chromium, firefox, webkit, ffmpeg). This does not include branded channels.",
+		],
+		[
+			"Removes all browsers used by any Playwright installation from the system.",
+			"Removes all browsers used by any Patchright installation from the system.",
+		],
+		[
+			"timeout for Playwright actions in milliseconds, no timeout by default",
+			"timeout for Patchright actions in milliseconds, no timeout by default",
+		],
+		["run playwright cli commands from terminal", "run patchright cli commands from terminal"],
+		["run the Playwright MCP server", "run the Patchright MCP server"],
+		["return `playwright`;", "return `patchright`;"],
+		["return `${packageManagerCommand} playwright`;", "return `${packageManagerCommand} patchright`;"],
+	]);
+
+	// ---------------------
+	// cli/installActions.ts
+	// ---------------------
+	const installActionsSourceFile = project.addSourceFileAtPath("packages/playwright-core/src/cli/installActions.ts");
+	applyReplacements(installActionsSourceFile, [
+		["Playwright version:", "Patchright version:"],
 		[
 			"WARNING: It looks like you are running 'npx playwright install' without first",
 			"WARNING: It looks like you are running 'npx patchright install' without first",
@@ -41,14 +64,6 @@ export function patchCliAlias(project: Project) {
 		["    npm install @playwright/test", "    npm install -D patchright"],
 		["Playwright Host validation warning", "Patchright Host validation warning"],
 		[
-			"Removes browsers used by this installation of Playwright from the system (chromium, firefox, webkit, ffmpeg). This does not include branded channels.",
-			"Removes browsers used by this installation of Patchright from the system (chromium, firefox, webkit, ffmpeg). This does not include branded channels.",
-		],
-		[
-			"Removes all browsers used by any Playwright installation from the system.",
-			"Removes all browsers used by any Patchright installation from the system.",
-		],
-		[
 			"Successfully uninstalled Playwright browsers for the current Playwright installation.",
 			"Successfully uninstalled Patchright browsers for the current Patchright installation.",
 		],
@@ -56,12 +71,6 @@ export function patchCliAlias(project: Project) {
 			"used by other Playwright installations.\\nTo uninstall Playwright browsers for all installations, re-run with --all flag.",
 			"used by other Patchright installations.\\nTo uninstall Patchright browsers for all installations, re-run with --all flag.",
 		],
-		[
-			"timeout for Playwright actions in milliseconds, no timeout by default",
-			"timeout for Patchright actions in milliseconds, no timeout by default",
-		],
-		["return `playwright`;", "return `patchright`;"],
-		["return `${packageManagerCommand} playwright`;", "return `${packageManagerCommand} patchright`;"],
 	]);
 
 	// --------------------------
@@ -78,6 +87,38 @@ export function patchCliAlias(project: Project) {
 		["Show Playwright Test HTML report.", "Show Patchright Test HTML report."],
 		["Merge Playwright Test Blob reports", "Merge Patchright Test Blob reports"],
 	]);
+
+	// -----------------
+	// MCP and CLI Tools
+	// -----------------
+	for (const filePath of [
+		"packages/playwright-core/src/tools/cli-client/output.ts",
+		"packages/playwright-core/src/tools/cli-client/program.ts",
+		"packages/playwright-core/src/tools/cli-client/session.ts",
+		"packages/playwright-core/src/tools/cli-daemon/helpGenerator.ts",
+		"packages/playwright-core/src/tools/cli-daemon/program.ts",
+		"packages/playwright-core/src/tools/mcp/browserFactory.ts",
+		"packages/playwright-core/src/tools/mcp/program.ts",
+		"packages/playwright-core/src/tools/trace/traceActions.ts",
+		"packages/playwright-core/src/tools/trace/traceCli.ts",
+		"packages/playwright-core/src/tools/trace/traceUtils.ts",
+		"packages/playwright-core/src/tools/utils/browserErrors.ts",
+		"packages/playwright-core/src/tools/utils/installSkills.ts",
+		"packages/playwright/src/mcp/test/browserBackend.ts",
+		"packages/playwright/src/program.ts",
+	]) {
+		applyReplacements(project.addSourceFileAtPath(filePath), [
+			["playwright-cli", "patchright-cli"],
+			// Keep the output folder of the CLI.
+			[".patchright-cli", ".playwright-cli"],
+			["npx @playwright/mcp install-browser", "npx patchright install"],
+			["npx playwright", "npx patchright"],
+			["run playwright mcp commands from terminal", "run patchright mcp commands from terminal"],
+			["Playwright MCP session", "Patchright MCP session"],
+			["name: 'Playwright',", "name: 'Patchright',"],
+			["nameInConfig: 'playwright',", "nameInConfig: 'patchright',"],
+		]);
+	}
 
 	// --------------------------
 	// sserver/android/android.ts
