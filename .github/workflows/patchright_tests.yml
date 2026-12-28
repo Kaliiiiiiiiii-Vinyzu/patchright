@@ -1,136 +1,78 @@
 name: Patchright Chromium Tests
 
 on:
-  workflow_call:
-    inputs:
-      playwright_version:
-        description: 'Playwright version (tag) to test against, e.g. v1.58.0 or 1.58.0. If empty, latest release is used.'
-        required: false
-        type: string
-    outputs:
-      test_outcome:
-        description: Combined result for page/library test steps
-        value: ${{ jobs.run-patchright-tests.outputs.test_outcome }}
-      nodejs_commit:
-        description: The tested patchright-nodejs commit
-        value: ${{ jobs.run-patchright-tests.outputs.nodejs_commit }}
-  workflow_dispatch:
-    inputs:
-      playwright_version:
-        description: 'Playwright version (tag) to test against, e.g. v1.58.0 or 1.58.0. If empty, latest release is used.'
-        required: false
-        type: string
   push:
-    branches: [main, dev-tests]
+    branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency: # A new push replaces the running tests of the previous one
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  run-patchright-tests:
-    runs-on: ubuntu-latest
-    outputs:
-      test_outcome: ${{ steps.set_test_outcome.outputs.test_outcome }}
-      nodejs_commit: ${{ steps.patch.outputs.nodejs_commit }}
+  build-and-test:
+    name: Driver
+    uses: $/.github/workflows/build_and_test.yml
 
+  # Commits patchright.patch to the PR branch, so squash merges dont need a separate Patch-Comparison commit on main.
+  # SECURITY: This job has write access, so it must never execute PR code. The patch artifact is only handled as data.
+  commit-patch-file:
+    name: Commit Patch File
+    needs: build-and-test
+    # Draft PRs get no commits while they are worked on, and fork PRs only ever get a read-only token.
+    if: github.event_name == 'push' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Checkout Repository
+      - name: Checkout Tested Commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Configure Fast APT Mirror
-        uses: vegardit/fast-apt-mirror.sh@806c59276adfff2df420124ad5e4587f018c358a # 1.4.5
-
-      - name: Setup Node v24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      # Download outside of the checkout, so the artifact cannot overwrite files like .git/config
+      - name: Download Patch File
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version: 24
-          registry-url: 'https://registry.npmjs.org'
+          name: patchright-patch
+          path: ${{ runner.temp }}
 
-      - name: Install NPM Dependencies
-        run: npm ci
-
-      # Separate from the install, so the token is never visible to npm install scripts.
-      - name: Resolve Playwright Version
-        id: playwright
+      - name: Commit and Push Patch File
         env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_PLAYWRIGHT_VERSION: ${{ inputs.playwright_version || github.event.inputs.playwright_version }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          version=${INPUT_PLAYWRIGHT_VERSION:-$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)}
-          echo "version=v${version#v}" >> "$GITHUB_OUTPUT"
+          mv "$RUNNER_TEMP/patchright.patch" patchright.patch
+          git diff --quiet patchright.patch && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tested_commit=$(git rev-parse HEAD)
+          git commit -m "[Patch-Comparison] Automatic Commit: $(git log -1 --pretty=%s) [skip ci]" patchright.patch
+          gh auth setup-git
+          # The lease rejects the push if the branch was updated or deleted in the meantime.
+          git push --force-with-lease="refs/heads/$BRANCH:$tested_commit" origin "HEAD:refs/heads/$BRANCH"
+          # The new commit triggers no workflows, so it gets the result of the tested commit.
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" --silent \
+            -f state=success \
+            -f context="$GITHUB_WORKFLOW" \
+            -f description="Tested on ${tested_commit::7}, which only differs in patchright.patch" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
-      - name: Install Playwright Driver
+      - name: Comment Package Download
+        if: github.event_name == 'pull_request'
         env:
-          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PACKAGES_URL: ${{ needs.build-and-test.outputs.packages_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git clone --depth 1 https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
-          cd playwright
-          npm ci
-
-      - name: Patch Playwright Driver
-        id: patch
-        run: |
-          cd playwright
-          git -C .. submodule update --init --recursive --remote patchright-nodejs
-          # Use the patchright-nodejs branch with the name of the PR branch if there is one.
-          git -C ../patchright-nodejs checkout "origin/${GITHUB_HEAD_REF:-main}" || echo "Using patchright-nodejs main."
-          echo "nodejs_commit=$(git -C ../patchright-nodejs rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          cd .. && npm run patch
-
-      - name: Generate Channels
-        # Script exits 1 when files are modified, which is expected
-        continue-on-error: true
-        run: |
-          cd playwright
-          node utils/generate_channels.js
-
-      - name: Build Patchright Driver
-        run: |
-          cd playwright
-          npm run build
-
-      - name: Install Browser Dependencies
-        run: |
-          cd playwright
-          npx playwright install-deps
-
-      - name: Install Chromium and Chrome Browsers
-        run: |
-          cd playwright
-          npx playwright install chromium chrome
-
-      - name: Run Detection Smoke Test
-        id: test_detection
-        continue-on-error: ${{ github.event_name == 'workflow_call' }}
-        run: xvfb-run -a node utils/detection_smoke_test.mjs
-
-      - name: Modify Tests for Patchright
-        run: npx tsx utils/modify_tests.ts
-
-      - name: Run Page Tests
-        id: test_page
-        continue-on-error: ${{ github.event_name == 'workflow_call' }}
-        run: |
-          cd playwright
-          PWTEST_MODE=driver xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-page --max-failures=0 --reporter=github --retries=3 --workers=100% --fully-parallel
-
-      - name: Run Library Tests
-        id: test_library
-        continue-on-error: ${{ github.event_name == 'workflow_call' }}
-        run: |
-          cd playwright
-          PWTEST_MODE=driver xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-library --max-failures=0 --reporter=github --retries=3 --workers=100% --fully-parallel
-
-      - name: Set Test Outcome
-        id: set_test_outcome
-        if: always()
-        run: |
-          if [ "${{ steps.test_detection.outcome }}" = "failure" ] || [ "${{ steps.test_page.outcome }}" = "failure" ] || [ "${{ steps.test_library.outcome }}" = "failure" ]; then
-            echo "test_outcome=failure" >> "$GITHUB_OUTPUT"
-          else
-            echo "test_outcome=success" >> "$GITHUB_OUTPUT"
-          fi
+          gh pr comment "$PR_URL" --edit-last --create-if-none --body "**Patchright Package Build**
+          [Download the npm packages]($PACKAGES_URL) built from $HEAD_SHA.
+          _They are only for testing this Pull Request, do not use them in production!_"
