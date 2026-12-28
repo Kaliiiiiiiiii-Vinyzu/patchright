@@ -72,6 +72,8 @@ jobs:
         run: |
           cd playwright
           git -C .. submodule update --init --recursive --remote patchright-nodejs
+          # Use the patchright-nodejs branch with the name of the PR branch if there is one.
+          git -C ../patchright-nodejs checkout "origin/${GITHUB_HEAD_REF:-main}" || echo "Using patchright-nodejs main."
           cd .. && npm run patch
 
       - name: Create Patch File

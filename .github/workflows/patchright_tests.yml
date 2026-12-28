@@ -11,6 +11,9 @@ on:
       test_outcome:
         description: Combined result for page/library test steps
         value: ${{ jobs.run-patchright-tests.outputs.test_outcome }}
+      nodejs_commit:
+        description: The tested patchright-nodejs commit
+        value: ${{ jobs.run-patchright-tests.outputs.nodejs_commit }}
   workflow_dispatch:
     inputs:
       playwright_version:
@@ -30,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       test_outcome: ${{ steps.set_test_outcome.outputs.test_outcome }}
+      nodejs_commit: ${{ steps.patch.outputs.nodejs_commit }}
 
     steps:
       - name: Checkout Repository
@@ -68,9 +72,13 @@ jobs:
           npm ci
 
       - name: Patch Playwright Driver
+        id: patch
         run: |
           cd playwright
           git -C .. submodule update --init --recursive --remote patchright-nodejs
+          # Use the patchright-nodejs branch with the name of the PR branch if there is one.
+          git -C ../patchright-nodejs checkout "origin/${GITHUB_HEAD_REF:-main}" || echo "Using patchright-nodejs main."
+          echo "nodejs_commit=$(git -C ../patchright-nodejs rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           cd .. && npm run patch
 
       - name: Generate Channels

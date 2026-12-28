@@ -35,7 +35,14 @@ install_dependencies() {
 install_dependencies .
 install_dependencies playwright
 
-git -C . submodule update --init --recursive patchright-nodejs
+# Fast-forward patchright-nodejs to the latest main, but keep local commits and conflicting edits.
+if [ ! -e patchright-nodejs/.git ]; then
+  npm run patchright-nodejs:update
+fi
+git -C patchright-nodejs fetch origin main
+git -C patchright-nodejs merge --ff-only FETCH_HEAD || echo "Keeping the checked out patchright-nodejs commit."
+# Old versions: NODEJS_COMMIT=$(npm view patchright@<version> patchrightNodejsCommit)
+git -C patchright-nodejs checkout "${NODEJS_COMMIT:-HEAD}"
 npm run patch
 
 (
