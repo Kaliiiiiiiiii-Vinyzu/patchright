@@ -201,6 +201,35 @@ Patchright passes:
 
 ---
 
+<details id="mcp-cli">
+    <summary><h3>MCP Server and CLI</h3></summary>
+
+Patchright ships with its own versions of [Playwright MCP](https://github.com/microsoft/playwright-mcp) and [Playwright CLI](https://github.com/microsoft/playwright-cli). Both are part of the [NodeJS Package](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-nodejs) and use Google Chrome by default. 
+<br/>
+They run headed by default and evaluate JavaScript in an isolated world. The console tool doesn't report the page's own console messages, see [Console.enable Leak](#consoleenable-leak).
+
+**Patchright MCP**:
+```json
+{
+  "mcpServers": {
+    "patchright": {
+      "command": "npx",
+      "args": ["patchright@latest", "mcp"]
+    }
+  }
+}
+```
+
+**Patchright CLI**:
+```bash
+npm i -g patchright@latest
+patchright-cli install --skills
+```
+
+</details>
+
+---
+
 ## Bugs
 #### Even though we have spent a lot of time to make Patchright as stable as possible, bugs may still occur. If you encounter any bugs, please report them in the [Issues](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/issues).
 #### Patchright is now tested against the Playwright Tests after every release. See [here](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python/actions/workflows/patchright_tests.yml)

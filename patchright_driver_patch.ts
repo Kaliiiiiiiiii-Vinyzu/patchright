@@ -237,6 +237,16 @@ patches.patchSnapshotterInjected(project);
 // --------------------------------
 patches.patchTracing(project);
 
+// ------------------------
+// Patchright MCP/CLI Tools
+// ------------------------
+patches.patchTools(project);
+
+// ---------------------------
+// tools/skills/playwright-cli
+// ---------------------------
+await patches.patchCliSkill();
+
 // ----------------------
 // protocol/spec/*.yml
 // ----------------------
