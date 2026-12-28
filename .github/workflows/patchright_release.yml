@@ -405,9 +405,12 @@ jobs:
           npm ci
 
       - name: Patch Playwright Driver
+        env:
+          NODEJS_COMMIT: ${{ needs.run-patchright-tests.outputs.nodejs_commit }}
         run: |
           cd playwright
           git -C .. submodule update --init --recursive --remote patchright-nodejs
+          git -C ../patchright-nodejs checkout "$NODEJS_COMMIT"
           cd .. && npm run patch
 
       - name: Generate Playwright Channels
@@ -426,6 +429,7 @@ jobs:
         run: |
           cd playwright
           npx tsx ../patchright-nodejs/patchright_rebranding.ts
+          npm pkg set --prefix packages/patchright "patchrightNodejsCommit=$(git -C ../patchright-nodejs rev-parse HEAD)"
 
       - name: Pack Patchright Packages
         id: pack

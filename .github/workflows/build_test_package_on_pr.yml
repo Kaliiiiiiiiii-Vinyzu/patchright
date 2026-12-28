@@ -71,7 +71,9 @@ jobs:
       - name: Patch Playwright Driver
         run: |
           cd playwright
-          git -C .. submodule update --init --recursive --remote patchright-nodejs
+          # Use the patchright-nodejs branch with the name of the PR branch if there is one, else main.
+          git -C .. -c submodule.patchright-nodejs.branch="${GITHUB_HEAD_REF:-main}" submodule update --init --recursive --remote patchright-nodejs ||
+            git -C .. submodule update --init --recursive --remote patchright-nodejs
           cd .. && npm run patch
 
       - name: Create Patch File
