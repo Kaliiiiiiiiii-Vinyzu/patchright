@@ -1,6 +1,5 @@
 name: Patchright Release Build and Publish
 
-
 on:
   # enabling manual trigger
   workflow_dispatch:
@@ -18,10 +17,6 @@ on:
 permissions:
   contents: read
 
-env:
-  REPO: ${{ github.repository }}
-  patchright_release: ${{ github.event.inputs.patchright_release || '' }}
-
 jobs:
   check-release-version:
     name: Check Release Version
@@ -30,361 +25,67 @@ jobs:
       contents: read
       issues: read
     outputs:
-      proceed: ${{ steps.version_check.outputs.proceed == 'true' && (github.event_name != 'schedule' || steps.existing_failure_issue.outputs.skip_due_to_existing_issue != 'true') }}
+      proceed: ${{ steps.version_check.outputs.proceed }}
       playwright_version: ${{ steps.version_check.outputs.playwright_version }}
       previous_playwright_version: ${{ steps.version_check.outputs.previous_playwright_version }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Check Release Version
         id: version_check
+        # GitHub API outages leave the outputs empty, which skips the release until the next scheduled run.
+        continue-on-error: ${{ github.event_name == 'schedule' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_PATCHRIGHT_RELEASE: ${{ github.event.inputs.patchright_release }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PATCHRIGHT_RELEASE: ${{ inputs.patchright_release }}
         run: |
-          if [ -n "$INPUT_VERSION" ]; then
-            raw_version="$INPUT_VERSION"
-            normalized_version="v${raw_version#v}"
-            previous_playwright_version=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
-            echo "proceed=true" >>$GITHUB_OUTPUT
-            echo "playwright_version=${normalized_version}" >>$GITHUB_OUTPUT
-            echo "previous_playwright_version=${previous_playwright_version:-v0.0.0}" >>$GITHUB_OUTPUT
-            echo "playwright_version=${normalized_version}" >> $GITHUB_ENV
-          elif [ -n "$INPUT_PATCHRIGHT_RELEASE" ]; then
-            raw_patchright_release="$INPUT_PATCHRIGHT_RELEASE"
-            normalized_patchright_release="${raw_patchright_release#v}"
-            playwright_version=$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)
-            previous_playwright_version=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
+          version=${INPUT_VERSION:-$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)}
+          version="v${version#v}"
+          previous_version=$(gh release view --json tagName --jq .tagName)
 
-            echo "proceed=true" >>$GITHUB_OUTPUT
-            echo "playwright_version=${playwright_version}" >>$GITHUB_OUTPUT
-            echo "previous_playwright_version=${previous_playwright_version:-v0.0.0}" >>$GITHUB_OUTPUT
-            echo "playwright_version=${playwright_version}" >> $GITHUB_ENV
-            echo "patchright_release=${normalized_patchright_release}" >> $GITHUB_ENV
-          else
-            chmod +x utils/release_version_check.sh
-            utils/release_version_check.sh
+          # Without manual inputs, only release new Playwright versions.
+          proceed=true
+          if [ -z "$INPUT_VERSION$INPUT_PATCHRIGHT_RELEASE" ]; then
+            releases=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
+            if grep -qxF "$version" <<< "$releases"; then
+              echo "Patchright $version is already released."
+              proceed=false
+            fi
+          fi
+          # Scheduled runs dont retry a version while its failure issue is open.
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            failures=$(gh issue list --app github-actions --label release-failed --json title --jq '.[].title')
+            if grep -qxF "Release Failed: $version - Tests Failed" <<< "$failures"; then
+              echo "The failure issue of $version is still open."
+              proceed=false
+            fi
           fi
 
-      - name: Check Existing Failure Issue For Scheduled Run
-        id: existing_failure_issue
-        if: github.event_name == 'schedule' && steps.version_check.outputs.proceed == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          TARGET_VERSION: ${{ steps.version_check.outputs.playwright_version }}
-        with:
-          script: |
-            const rawTargetVersion = process.env.TARGET_VERSION || 'unknown';
-            const normalizedTargetVersion = rawTargetVersion.startsWith('v') ? rawTargetVersion.slice(1) : rawTargetVersion;
-            const targetTitle = `Release Failed: v${normalizedTargetVersion} - Tests Failed`;
+          {
+            echo "proceed=$proceed"
+            echo "playwright_version=$version"
+            echo "previous_playwright_version=$previous_version"
+          } | tee -a "$GITHUB_OUTPUT"
 
-            const issues = await github.paginate(github.rest.issues.listForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'release-failed,upstream-break',
-              per_page: 100,
-            });
-
-            const existingIssue = issues.find((issue) =>
-              !issue.pull_request && issue.title === targetTitle && issue.user?.login === 'github-actions[bot]'
-            );
-
-            core.setOutput('skip_due_to_existing_issue', existingIssue ? 'true' : 'false');
+  build-and-test:
+    name: Driver
+    needs: check-release-version
+    if: needs.check-release-version.outputs.proceed == 'true'
+    uses: $/.github/workflows/build_and_test.yml
+    with:
+      playwright_version: ${{ needs.check-release-version.outputs.playwright_version }}
+      patchright_release: ${{ inputs.patchright_release }}
 
   check-patch-impact:
     name: Check Patch Impact
-    needs: [check-release-version, run-patchright-tests]
-    if: always() && needs.check-release-version.outputs.proceed == 'true'
-    permissions:
-      contents: read
-      issues: write
-    uses: $/.github/workflows/check_patch_impact.yml
-    with:
-      old_version: ${{ needs.check-release-version.outputs.previous_playwright_version }}
-      new_version: ${{ needs.check-release-version.outputs.playwright_version }}
-      create_issue: false
-
-  run-patchright-tests:
-    name: Run Patchright Tests
-    needs: check-release-version
-    if: needs.check-release-version.outputs.proceed == 'true'
-    uses: $/.github/workflows/patchright_tests.yml
-    with:
-      playwright_version: ${{ needs.check-release-version.outputs.playwright_version }}
-
-  notify-test-failure:
-    name: Open Issue On Test Failure
-    needs: [check-release-version, run-patchright-tests, check-patch-impact]
-    if: always() && needs.check-release-version.outputs.proceed == 'true' && (needs.run-patchright-tests.outputs.test_outcome == 'failure' || needs.run-patchright-tests.result == 'failure')
+    needs: [check-release-version, build-and-test]
+    if: failure() && needs.build-and-test.result == 'failure'
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-      issues: write
-      pull-requests: write
-    steps:
-      - name: Download Patch Impact Report Artifact
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: report.json
-          path: artifacts
-
-      - name: Open Test Failure Issue
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          OLD_VERSION: ${{ needs.check-release-version.outputs.previous_playwright_version }}
-          NEW_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
-        with:
-          script: |
-            const fs = require('node:fs');
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const commitSha = context.sha;
-            const oldVersion = process.env.OLD_VERSION || 'unknown';
-            const rawNewVersion = process.env.NEW_VERSION || 'unknown';
-            const normalizedNewVersion = rawNewVersion.startsWith('v') ? rawNewVersion.slice(1) : rawNewVersion;
-            const issueTitle = `Release Failed: v${normalizedNewVersion} - Tests Failed`;
-
-            let reportJsonText = 'Report artifact could not be read.';
-            let affectedTable = 'No affected symbols were found in the patch impact report.';
-            try {
-              const reportPath = 'artifacts/report.json';
-              const reportRaw = fs.readFileSync(reportPath, 'utf8');
-              reportJsonText = reportRaw;
-              const report = JSON.parse(reportRaw);
-              const affected = Array.isArray(report.affected) ? report.affected : [];
-              if (affected.length > 0) {
-                const header = '| Symbol | Kind | Change Type | Playwright File | Patch File |';
-                const divider = '|--------|------|-------------|-----------------|------------|';
-                const rows = affected.map((row) => {
-                  const symbol = row.symbol ?? '';
-                  const kind = row.kind ?? '';
-                  const changeType = row.changeType ?? '';
-                  const playwrightFile = row.playwrightFile ?? '';
-                  const patchFile = row.patchFile ?? '';
-                  return `| ${symbol} | ${kind} | ${changeType} | ${playwrightFile} | ${patchFile} |`;
-                });
-                affectedTable = [header, divider, ...rows].join('\n');
-              }
-            } catch (error) {
-              affectedTable = 'Patch impact report artifact could not be read.';
-            }
-
-            let pageTestsStepLink = 'Unavailable';
-            let libraryTestsStepLink = 'Unavailable';
-            let pageTestsStepUrl = null;
-            let libraryTestsStepUrl = null;
-            try {
-              const jobsResponse = await github.rest.actions.listJobsForWorkflowRun({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                run_id: context.runId,
-                per_page: 100,
-              });
-
-              const testsJob = jobsResponse.data.jobs.find((job) =>
-                job.name.includes('Run Patchright Tests') ||
-                job.name.toLowerCase().includes('run-patchright-tests')
-              );
-
-              if (testsJob?.html_url) {
-                const pageStep = (testsJob.steps || []).find((step) => step.name === 'Run Page Tests');
-                const libraryStep = (testsJob.steps || []).find((step) => step.name === 'Run Library Tests');
-
-                if (pageStep?.number) {
-                  pageTestsStepUrl = `${testsJob.html_url}#step:${pageStep.number}:1`;
-                  pageTestsStepLink = `[Run Page Tests](${pageTestsStepUrl})`;
-                }
-                if (libraryStep?.number) {
-                  libraryTestsStepUrl = `${testsJob.html_url}#step:${libraryStep.number}:1`;
-                  libraryTestsStepLink = `[Run Library Tests](${libraryTestsStepUrl})`;
-                }
-              }
-            } catch (error) {
-              // Keep defaults when job/step links are unavailable.
-            }
-
-            let reportObj = null;
-            try {
-              reportObj = JSON.parse(reportJsonText);
-            } catch {
-              // leave null; summary will reflect that the report was unreadable
-            }
-
-            let reportArtifact = null;
-            try {
-              const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
-                owner,
-                repo,
-                run_id: context.runId,
-              });
-              reportArtifact = artifactsResponse.data.artifacts.find((a) => a.name === 'report.json') || null;
-            } catch (error) {
-              reportArtifact = { error: String(error.message) };
-            }
-
-            const summaryPayload = {
-              old_version: oldVersion,
-              new_version: rawNewVersion,
-              summary: reportObj?.summary || { total: 0, affected: 0, unaffected: 0 },
-              workflow_run_url: runUrl,
-              commit: commitSha,
-              test_links: {
-                page_tests: pageTestsStepUrl,
-                library_tests: libraryTestsStepUrl,
-              },
-              affected_symbols: (reportObj?.affected || []).map((row) => ({
-                symbol: row.symbol,
-                kind: row.kind,
-                change_type: row.changeType,
-                playwright_file: row.playwrightFile,
-                patch_file: row.patchFile,
-              })),
-              report_artifact: reportArtifact && reportArtifact.id ? {
-                artifact_id: reportArtifact.id,
-                name: reportArtifact.name,
-                archive_download_url: reportArtifact.archive_download_url,
-              } : (reportArtifact && reportArtifact.error ? { error: reportArtifact.error } : null),
-            };
-
-            const issueBody = [
-              `## Release Failed: Playwright ${oldVersion} → ${rawNewVersion}`,
-              '',
-              'The automated release workflow failed at the test step.',
-              '',
-              'Failure context:',
-              `- Workflow run: ${runUrl}`,
-              `- Commit: ${commitSha}`,
-              '',
-              'Test step logs:',
-              `- ${pageTestsStepLink}`,
-              `- ${libraryTestsStepLink}`,
-              '',
-              'The following patched APIs changed between these versions and may be the cause:',
-              '',
-              affectedTable,
-              '',
-              '### Machine-readable summary',
-              '',
-              '```json',
-              JSON.stringify(summaryPayload, null, 2),
-              '```',
-              '',
-              'The full `report.json` artifact is linked in `report_artifact.archive_download_url` above.',
-              '',
-              ...(owner === 'Kaliiiiiiiiii-Vinyzu' ? ['cc @Vinyzu'] : []),
-            ].join('\n');
-
-            const existingIssues = await github.rest.issues.listForRepo({
-              owner,
-              repo,
-              state: 'open',
-              labels: 'release-failed,upstream-break',
-              per_page: 100,
-            });
-
-            const existingIssue = existingIssues.data.find((issue) =>
-              !issue.pull_request && issue.title === issueTitle && issue.user?.login === 'github-actions[bot]'
-            );
-
-            if (existingIssue) {
-              await github.rest.issues.update({
-                owner,
-                repo,
-                issue_number: existingIssue.number,
-                title: issueTitle,
-                body: issueBody,
-                labels: ['release-failed', 'upstream-break'],
-              });
-
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: existingIssue.number,
-                body: `Failure reproduced in workflow run ${runUrl} on commit ${commitSha}.`,
-              });
-            } else {
-              const { data: createdIssue } = await github.rest.issues.create({
-                owner,
-                repo,
-                title: issueTitle,
-                body: issueBody,
-                labels: ['release-failed', 'upstream-break'],
-              });
-
-              const branchName = `fix-v${normalizedNewVersion}-${context.runId}`;
-              
-              const { data: baseBranch } = await github.rest.repos.getBranch({
-                owner,
-                repo,
-                branch: 'main',
-              });
-              const baseSha = baseBranch.commit.sha;
-              const baseTreeSha = baseBranch.commit.commit.tree.sha;
-
-              await github.rest.git.createRef({
-                owner,
-                repo,
-                ref: `refs/heads/${branchName}`,
-                sha: baseSha,
-              });
-
-              const { data: scaffoldCommit } = await github.rest.git.createCommit({
-                owner,
-                repo,
-                message: `chore: scaffold ${branchName}`,
-                tree: baseTreeSha,
-                parents: [baseSha],
-              });
-
-              await github.rest.git.updateRef({
-                owner,
-                repo,
-                ref: `heads/${branchName}`,
-                sha: scaffoldCommit.sha,
-              });
-
-              const { data: pullRequest } = await github.rest.pulls.create({
-                owner,
-                repo,
-                title: `fix: investigate Playwright ${rawNewVersion} release failure`,
-                head: branchName,
-                base: 'main',
-                draft: true,
-                body: [
-                  `Closes #${createdIssue.number}`,
-                  '',
-                  `Auto-created from failed release workflow run: ${runUrl}`,
-                ].join('\n'),
-              });
-
-              console.log(`Draft fix PR created: ${pullRequest.html_url}`);
-            }
-
-  patchright-workflow:
-    name: "Patchright Release: Install, Patch and Build Patchright Packages"
-    needs: [check-release-version, check-patch-impact, run-patchright-tests]
-    if: needs.check-release-version.outputs.proceed == 'true' && needs.run-patchright-tests.result == 'success' && needs.run-patchright-tests.outputs.test_outcome == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Configure Fast APT Mirror
-        uses: vegardit/fast-apt-mirror.sh@806c59276adfff2df420124ad5e4587f018c358a # 1.4.5
 
       - name: Setup Node v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -395,67 +96,92 @@ jobs:
       - name: Install NPM Dependencies
         run: npm ci
 
-      - name: Install Playwright Driver
+      - name: Analyze Patch Impact
         env:
-          PLAYWRIGHT_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
+          OLD_VERSION: ${{ needs.check-release-version.outputs.previous_playwright_version }}
+          NEW_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          git clone https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
-          echo "microsoft/playwright $PLAYWRIGHT_VERSION is commit $(git -C playwright rev-parse HEAD)"
-          cd playwright
-          npm ci
+          npx tsx utils/check_patch_impact.ts \
+            --old-version "$OLD_VERSION" \
+            --new-version "$NEW_VERSION" \
+            --report report.json \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --diff affected_diff.patch
 
-      - name: Patch Playwright Driver
-        env:
-          NODEJS_COMMIT: ${{ needs.run-patchright-tests.outputs.nodejs_commit }}
-        run: |
-          cd playwright
-          git -C .. submodule update --init --recursive --remote patchright-nodejs
-          git -C ../patchright-nodejs checkout "$NODEJS_COMMIT"
-          cd .. && npm run patch
-
-      - name: Generate Playwright Channels
-        # Ignore the error exit code, as the script exits 1 when a file is modified.
-        continue-on-error: true
-        run: |
-          cd playwright
-          node utils/generate_channels.js
-
-      - name: Build Patchright Packages
-        run: |
-          cd playwright
-          npm run build
-
-      - name: Rebrand Patchright Package
-        run: |
-          cd playwright
-          npx tsx ../patchright-nodejs/patchright_rebranding.ts
-          npm pkg set --prefix packages/patchright "patchrightNodejsCommit=$(git -C ../patchright-nodejs rev-parse HEAD)"
-
-      - name: Pack Patchright Packages
-        id: pack
-        run: |
-          mkdir -p dist
-          npm pack ./playwright/packages/patchright-core --pack-destination dist
-          npm pack ./playwright/packages/patchright --pack-destination dist
-          manifest=$(sha256sum dist/*.tgz)
-          echo "$manifest"
-          {
-            echo "sha256<<SHA256_EOF"
-            echo "$manifest"
-            echo "SHA256_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Upload Patchright Packages
+      - name: Upload Patch Impact Report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: patchright-npm-packages
-          path: dist/*.tgz
-          if-no-files-found: error
-          retention-days: 7
+          name: patch-impact
+          path: |
+            report.json
+            affected_diff.patch
+
+  notify-test-failure:
+    name: Open Issue On Test Failure
+    needs: [check-release-version, build-and-test, check-patch-impact]
+    if: always() && needs.build-and-test.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Download Patch Impact Report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: patch-impact
+
+      - name: Open Issue and Draft Fix PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OLD_VERSION: ${{ needs.check-release-version.outputs.previous_playwright_version }}
+          NEW_VERSION: ${{ needs.check-release-version.outputs.playwright_version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## Release Failed: Playwright $OLD_VERSION → $NEW_VERSION"
+            echo
+            echo "The automated release workflow failed in [this run]($RUN_URL) on commit $GITHUB_SHA."
+            echo
+            echo "Failed jobs:"
+            gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.url))"'
+            echo
+            echo "The following patched APIs changed between these versions and may be the cause (details in the \`patch-impact\` artifact of the run):"
+            echo
+            echo "| Symbol | Kind | Change Type | Playwright File | Patch File |"
+            echo "|--------|------|-------------|-----------------|------------|"
+            jq -r '.affected[] | "| \(.symbol) | \(.kind) | \(.changeType) | \(.playwrightFile) | \(.patchFile) |"' report.json ||
+              echo "| The patch impact report could not be read. | | | | |"
+            if [ "$GITHUB_REPOSITORY_OWNER" = "Kaliiiiiiiiii-Vinyzu" ]; then printf '\ncc @Vinyzu\n'; fi
+          } > issue_body.md
+
+          title="Release Failed: $NEW_VERSION - Tests Failed"
+          existing_issue=$(gh issue list --app github-actions --label release-failed --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ -n "$existing_issue" ]; then
+            gh issue edit "$existing_issue" --body-file issue_body.md
+            gh issue comment "$existing_issue" --body "Failure reproduced in workflow run $RUN_URL on commit $GITHUB_SHA."
+            exit 0
+          fi
+          issue_url=$(gh issue create --title "$title" --body-file issue_body.md --label release-failed,upstream-break)
+
+          # A pull request needs at least one commit, so the branch starts with an empty one.
+          branch="fix-$NEW_VERSION-$GITHUB_RUN_ID"
+          read -r base_sha tree_sha < <(gh api "repos/$GH_REPO/commits/main" --jq '"\(.sha) \(.commit.tree.sha)"')
+          commit_sha=$(gh api "repos/$GH_REPO/git/commits" -f message="chore: scaffold $branch" -f tree="$tree_sha" -f "parents[]=$base_sha" --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" --silent -f ref="refs/heads/$branch" -f sha="$commit_sha"
+          gh pr create --draft --base main --head "$branch" \
+            --title "fix: investigate Playwright $NEW_VERSION release failure" \
+            --body "Closes #${issue_url##*/}
+
+          Auto-created from failed release workflow run: $RUN_URL"
 
   publish-npm:
     name: "Patchright Release: Publish Patchright Packages"
-    needs: [patchright-workflow]
+    needs: build-and-test
     runs-on: ubuntu-latest
     permissions:
       id-token: write # npm trusted publishing + provenance
@@ -463,12 +189,12 @@ jobs:
       - name: Download Patchright Packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: patchright-npm-packages
+          name: patchright-packages
           path: dist
 
       - name: Verify Package Checksums
         env:
-          SHA256_MANIFEST: ${{ needs.patchright-workflow.outputs.sha256 }}
+          SHA256_MANIFEST: ${{ needs.build-and-test.outputs.packages_sha256 }}
         run: |
           printf '%s\n' "$SHA256_MANIFEST" | sha256sum --check --strict
           # No files besides the ones in the manifest.
@@ -481,35 +207,22 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
-      - name: Publish Patchright-Core Package
+      - name: Publish Patchright Packages
         run: |
-          tarball=$(ls ./dist/patchright-core-[0-9]*.tgz)
-          package_name=$(tar -xzOf "$tarball" package/package.json | jq -r .name)
-          package_version=$(tar -xzOf "$tarball" package/package.json | jq -r .version)
-
-          if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
-            echo "Skipping ${package_name}@${package_version}: already published."
-          else
-            npm publish "$tarball" --access=public --provenance
-          fi
-
-      - name: Publish Patchright Package
-        run: |
-          tarball=$(ls ./dist/patchright-[0-9]*.tgz)
-          package_name=$(tar -xzOf "$tarball" package/package.json | jq -r .name)
-          package_version=$(tar -xzOf "$tarball" package/package.json | jq -r .version)
-
-          if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
-            echo "Skipping ${package_name}@${package_version}: already published."
-          else
-            npm publish "$tarball" --access=public --provenance
-          fi
+          for package in patchright-core patchright; do
+            tarball=$(ls ./dist/"$package"-[0-9]*.tgz)
+            spec=$(tar -xzOf "$tarball" package/package.json | jq -r '"\(.name)@\(.version)"')
+            if npm view "$spec" version >/dev/null 2>&1; then
+              echo "Skipping $spec: already published."
+            else
+              npm publish "$tarball" --access=public --provenance
+            fi
+          done
 
   create-github-release:
     name: "Patchright Release: Create GitHub Release"
     needs: [check-release-version, publish-npm]
-    # Reads the input directly, as env is not available in job-level ifs.
-    if: (github.event.inputs.patchright_release || '') == '' || needs.check-release-version.outputs.previous_playwright_version != needs.check-release-version.outputs.playwright_version
+    if: inputs.patchright_release == '' || needs.check-release-version.outputs.previous_playwright_version != needs.check-release-version.outputs.playwright_version
     runs-on: ubuntu-latest
     permissions:
       contents: write

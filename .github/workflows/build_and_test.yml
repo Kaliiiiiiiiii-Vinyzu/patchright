@@ -1,0 +1,203 @@
+name: Build and Test
+
+# Builds the patched driver once, then tests it and packs the npm packages in parallel.
+# Used for pull requests, main and releases, so a release publishes exactly the build that was tested.
+
+on:
+  workflow_call:
+    inputs:
+      playwright_version:
+        description: Playwright release tag to build (e.g. v1.58.0), defaults to the latest release
+        type: string
+      patchright_release:
+        description: Version of the npm packages (e.g. 1.58.0), defaults to the Playwright version
+        type: string
+    outputs:
+      packages_url:
+        description: Download URL of the npm packages
+        value: ${{ jobs.package.outputs.packages_url }}
+      packages_sha256:
+        description: Checksums of the npm packages
+        value: ${{ jobs.package.outputs.packages_sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install NPM Dependencies
+        run: npm ci
+
+      # Separate from the install, so the token is never visible to npm install scripts.
+      - name: Resolve Playwright Version
+        id: playwright
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.playwright_version }}
+        run: |
+          version=${INPUT_VERSION:-$(gh release view --repo microsoft/playwright --json tagName --jq .tagName)}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Playwright Driver
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+        run: |
+          git clone --depth 1 https://github.com/microsoft/playwright --branch "$PLAYWRIGHT_VERSION"
+          echo "microsoft/playwright $PLAYWRIGHT_VERSION is commit $(git -C playwright rev-parse HEAD)"
+          cd playwright
+          npm ci
+
+      - name: Patch Playwright Driver
+        run: |
+          npm run patchright-nodejs:update
+          # Use the patchright-nodejs branch with the name of the PR branch if there is one.
+          git -C patchright-nodejs checkout "origin/${GITHUB_HEAD_REF:-main}" || echo "Using patchright-nodejs main."
+          npm run patch
+
+      - name: Create Patch File
+        run: |
+          echo "# NOTE: This patch file is generated automatically and is not used, it is only for documentation. The driver is actually patched using [patchright_driver_patch](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/blob/main/patchright_driver_patch.ts), see [the workflow](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/blob/main/.github/workflows/build_and_test.yml)" > patchright.patch
+          git -C playwright add --all
+          git -C playwright diff --staged --minimal --src-prefix=playwright/ --dst-prefix=patchright/ >> patchright.patch
+
+      - name: Upload Patch File
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patchright-patch
+          path: patchright.patch
+
+      - parallel:
+          - name: Build Patchright Driver
+            working-directory: playwright
+            run: |
+              node utils/generate_channels.js || true # Exits 1 when it modifies files, which is expected
+              npm run build
+
+          - name: Modify Tests for Patchright
+            run: npx tsx utils/modify_tests.ts
+
+      # A tarball keeps symlinks and file modes, and is much faster to upload than thousands of files.
+      - name: Pack Workspace
+        run: tar -I "zstd -T0 -1" -cf "$RUNNER_TEMP/workspace.tar.zst" .
+
+      - name: Upload Workspace
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace
+          path: ${{ runner.temp }}/workspace.tar.zst
+          compression-level: 0
+          retention-days: 30 # Failed shards can be rerun for 30 days
+
+  test:
+    name: Test ${{ matrix.shard }}
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - name: Download Workspace
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workspace
+          path: ${{ runner.temp }}
+
+      - name: Unpack Workspace
+        run: tar -xf "$RUNNER_TEMP/workspace.tar.zst"
+
+      - name: Setup Node v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install Chromium
+        working-directory: playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Page and Library Tests
+        working-directory: playwright
+        env:
+          PWTEST_MODE: driver
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # Percentage of the tests per shard, so that all shards take equally long. Outdated weights only make them uneven.
+          PWTEST_SHARD_WEIGHTS: "17:10:11:2:10:12:9:11:11:7"
+        run: xvfb-run -a npx playwright test --config=tests/library/playwright.config.ts --project=chromium-page --project=chromium-library --shard="$SHARD" --max-failures=0 --reporter=github --retries=3 --workers=100% --fully-parallel
+
+  package:
+    name: Package
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      packages_url: ${{ steps.upload.outputs.artifact-url }}
+      packages_sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Download Workspace
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workspace
+          path: ${{ runner.temp }}
+
+      - name: Unpack Workspace
+        run: tar -xf "$RUNNER_TEMP/workspace.tar.zst"
+
+      - name: Setup Node v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Run Detection Smoke Test # Uses the Google Chrome of the runner image
+        run: xvfb-run -a node utils/detection_smoke_test.mjs
+
+      - name: Rebrand Patchright Packages
+        working-directory: playwright
+        env:
+          PATCHRIGHT_RELEASE: ${{ inputs.patchright_release }}
+        run: |
+          patchright_release="${PATCHRIGHT_RELEASE#v}" npx tsx ../patchright-nodejs/patchright_rebranding.ts
+          npm pkg set --prefix packages/patchright "patchrightNodejsCommit=$(git -C ../patchright-nodejs rev-parse HEAD)"
+
+      - name: Pack Patchright Packages
+        id: pack
+        run: |
+          mkdir -p dist
+          npm pack ./playwright/packages/patchright-core ./playwright/packages/patchright --pack-destination dist
+          {
+            echo "sha256<<SHA256_EOF"
+            sha256sum dist/*.tgz
+            echo "SHA256_EOF"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      # The driver is tested before the rebranding, so this is the only test of the packages as users install them.
+      - name: Test Installed Packages
+        run: | # zizmor: ignore[adhoc-packages] -- Only installs the packages packed above
+          mkdir "$RUNNER_TEMP/install" && cd "$RUNNER_TEMP/install"
+          npm init --yes
+          npm install "$GITHUB_WORKSPACE"/dist/*.tgz
+          echo "require('patchright/test').test('library loads', () => { require('patchright').chromium.name(); });" > smoke.spec.js
+          npx patchright test --reporter=blob
+          npx patchright-cli --version
+
+      - name: Upload Patchright Packages
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patchright-packages
+          path: dist/*.tgz
+          if-no-files-found: error

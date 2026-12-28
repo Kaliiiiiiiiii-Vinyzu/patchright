@@ -806,29 +806,9 @@ async function main(): Promise<void> {
     affectedDiffSections.push(section);
   }
 
-  const issueMarkdown = [
-    `## Playwright ${oldTag} -> ${newTag}: Patch Impact Report`,
-    "",
-    `Detected ${affectedRows.length} affected patched symbol changes.`,
-    "",
-    ...affectedBlocks,
-    "",
-  ].join("\n");
-
   await fs.writeFile(path.resolve(args.reportPath), `${JSON.stringify(report, null, 2)}\n`, "utf8");
   await fs.writeFile(path.resolve(args.summaryPath), summaryMarkdown, "utf8");
   await fs.writeFile(path.resolve(args.diffPath), `${affectedDiffSections.join("\n\n")}\n`, "utf8");
-  await fs.writeFile(path.resolve("issue_body.md"), issueMarkdown, "utf8");
-
-  if (process.env.GITHUB_OUTPUT) {
-    const output = [
-      `breaking_count=${affectedRows.length}`,
-      `affected_count=${affectedRows.length}`,
-      `total_count=${totalFromExtractor}`,
-      `issue_title=[Patch Impact] Playwright ${oldTag} -> ${newTag}: ${affectedRows.length} breaking changes detected`,
-    ].join("\n");
-    await fs.appendFile(process.env.GITHUB_OUTPUT, `${output}\n`, "utf8");
-  }
 
   console.log(`Analyzed ${totalFromExtractor} patched symbols (${affectedRows.length} affected).`);
 }
